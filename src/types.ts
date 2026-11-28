@@ -154,6 +154,8 @@ export interface LastBackup {
   at: string;
   bytes: number;
   mode: BackupMode;
+  /** How long the run that wrote it took (0 or missing = not known). */
+  seconds?: number;
 }
 
 /** Free and total bytes of a drive. */

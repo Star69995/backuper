@@ -365,9 +365,17 @@ pub struct LastBackup {
     pub bytes: u64,
     /// Full if any source made a full backup.
     pub mode: BackupMode,
+    /// How long the run that wrote it took, start to finish (0 = not known: state from before it was recorded).
+    #[serde(default)]
+    pub seconds: u64,
 }
 
 impl LastBackup {
+    /// How long a run took, in whole seconds.
+    pub fn seconds_of(r: &RunRecord) -> u64 {
+        (r.finished_at - r.started_at).num_seconds().max(0) as u64
+    }
+
     /// The backup a run left behind, if it wrote one.
     pub fn of(r: &RunRecord) -> Option<Self> {
         if r.backup_bytes == 0 || !matches!(r.status, RunStatus::Success | RunStatus::Warning) {
@@ -378,6 +386,7 @@ impl LastBackup {
             at: r.finished_at,
             bytes: r.backup_bytes,
             mode: if full { BackupMode::Full } else { BackupMode::Incremental },
+            seconds: Self::seconds_of(r),
         })
     }
 }

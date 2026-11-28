@@ -59,7 +59,25 @@ export function fmtNumber(n: number) {
 
 export function fmtDuration(fromIso: string, toIso: string | number = Date.now()) {
   const to = typeof toIso === "number" ? toIso : new Date(toIso).getTime();
-  const s = Math.max(0, Math.round((to - new Date(fromIso).getTime()) / 1000));
+  return fmtSeconds((to - new Date(fromIso).getTime()) / 1000);
+}
+
+/**
+ * A backup folder path recorded by an older version names the time with hyphens ("03-00"); such
+ * folders are renamed to the current format ("03h00") on the task's next run. Returns the path in
+ * the current format (unchanged when it already is).
+ */
+export function modernFolderPath(path: string) {
+  return path.replace(
+    / (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)(?:-(\d\d))?( (?:מלא|אינקרמנטלי)(?:\.partial)?)?$/,
+    (_m, date: string, h: string, m: string, s: string | undefined, tag: string | undefined) =>
+      ` ${date} ${h}h${m}${s ? `m${s}s` : ""}${tag ?? " מלא"}`,
+  );
+}
+
+/** "45 שנ׳" / "12 דק׳ 5 שנ׳" / "2 שע׳ 5 דק׳": a length of time in seconds. */
+export function fmtSeconds(seconds: number) {
+  const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s} שנ׳`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} דק׳ ${s % 60} שנ׳`;

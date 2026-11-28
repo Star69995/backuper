@@ -244,7 +244,7 @@ export function installDevMock() {
       lastRunAt: last(tasks[0].schedule),
       lastStatus: "success",
       lastMessage: "3 תיקיות, 3 הצליחו. הועתקו 132 קבצים",
-      lastBackup: { at: last(tasks[0].schedule)!, bytes: 9_600_000, mode: "incremental" },
+      lastBackup: { at: last(tasks[0].schedule)!, bytes: 9_600_000, mode: "incremental", seconds: 47 },
     },
     "2": {
       nextRun: next(tasks[1].schedule),
@@ -252,10 +252,10 @@ export function installDevMock() {
       lastRunAt: last(tasks[1].schedule),
       lastStatus: "warning",
       lastMessage: "נמצאו פריטים לא תואמים",
-      lastBackup: { at: last(tasks[1].schedule)!, bytes: 12_345_678_901, mode: "full" },
+      lastBackup: { at: last(tasks[1].schedule)!, bytes: 12_345_678_901, mode: "full", seconds: 1_935 },
     },
     "3": { nextRun: iso(47), nextFullRun: null, lastRunAt: iso(-73), lastStatus: "failed", lastMessage: "היעד לא זמין",
-      lastBackup: { at: iso(-60 * 24 * 8), bytes: 61_000_000_000, mode: "full" } },
+      lastBackup: { at: iso(-60 * 24 * 8), bytes: 61_000_000_000, mode: "full", seconds: 5_410 } },
     "4": { nextRun: null, nextFullRun: null, lastRunAt: null, lastStatus: null, lastMessage: null },
     // Paused half way: the "paused backups" card and the row's "continue" button.
     "5": {
@@ -494,6 +494,42 @@ export function installDevMock() {
             : [],
         ),
     }));
+  // The two newest backups of tasks 1 and 2 have a run record (the "פרטים" button opens it); the oldest has none (it
+  // shows what the folder itself says).
+  for (const t of tasks.slice(0, 2)) {
+    for (const src of backupsOf(t)) {
+      src.backups.slice(0, 2).forEach((b, i) => {
+        const run = history.find((h) => h.taskId === t.id)!;
+        const secs = b.kind === "full" ? 1_935 : 47 + i * 20;
+        const at = new Date(b.createdAt).getTime();
+        history.push({
+          ...run,
+          id: `${t.id}-${src.folderName}-${i}`,
+          mode: b.kind,
+          startedAt: new Date(at).toISOString(),
+          finishedAt: new Date(at + secs * 1000).toISOString(),
+          status: "success",
+          message: "הגיבוי הסתיים בהצלחה",
+          filesFailed: 0,
+          sources: [
+            {
+              ...run.sources[0],
+              source: src.source,
+              folderName: src.folderName,
+              mode: b.kind,
+              status: "success",
+              message: "הגיבוי הסתיים בהצלחה",
+              errors: [],
+              filesFailed: 0,
+              targetFolder: b.path,
+              backupBytes: b.bytes ?? 0,
+              bytesCopied: b.bytes ?? 0,
+            },
+          ],
+        });
+      });
+    }
+  }
   // Open with the drive-connected question showing (?prompt in the URL).
   let drivePrompts = new URLSearchParams(location.search).has("prompt") ? ["1", "2"] : [];
   // Open with the "old backup wasn't deleted" question (?undeleted in the URL).

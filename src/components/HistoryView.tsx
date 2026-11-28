@@ -1,7 +1,7 @@
 import { ArrowUp, Check, CircleAlert, Copy, EyeOff, FileText, Folder, FolderOpen, History, Info, RotateCcw, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../api";
-import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtSmart, MODE_LABEL, STATUS_LABEL, TRIGGER_LABEL } from "../lib/format";
+import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtSmart, MODE_LABEL, modernFolderPath, STATUS_LABEL, TRIGGER_LABEL } from "../lib/format";
 import { cacheFolderIn } from "../lib/cacheFolders";
 import { flatRules } from "../lib/filterRules";
 import { type ErrorKind, groupFileErrors } from "../lib/fileErrors";
@@ -653,11 +653,7 @@ function LogViewer({ text }: { text: string }) {
  * folders get renamed to the current format ("03h00") on the task's next run, so try that name too.
  */
 function openBackupFolder(path: string): Promise<unknown> {
-  const modern = path.replace(
-    / (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)(?:-(\d\d))?( (?:מלא|אינקרמנטלי)(?:\.partial)?)?$/,
-    (_m, date: string, h: string, m: string, s: string | undefined, tag: string | undefined) =>
-      ` ${date} ${h}h${m}${s ? `m${s}s` : ""}${tag ?? " מלא"}`,
-  );
+  const modern = modernFolderPath(path);
   return api.openPath(path).catch((e) => (modern !== path ? api.openPath(modern) : Promise.reject(e)));
 }
 
