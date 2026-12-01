@@ -397,3 +397,48 @@ fn compare_all(
     on_progress("", files_done, bytes_done);
     Some(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sizes around the sector and chunk boundaries (unbuffered reads end differently there), one
+    /// byte flipped in the copy of each: every one is found, and the untouched ones pass.
+    #[test]
+    fn finds_a_flipped_byte_at_every_boundary_size() {
+        let root = std::env::temp_dir().join(format!("backuper-verify-{}", uuid::Uuid::new_v4()));
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        let sizes = [0usize, 1, 511, 512, 4095, 4096, 4097, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK];
+        let mut files = Vec::new();
+        for (i, size) in sizes.iter().enumerate() {
+            let rel = format!("f{i}.bin");
+            let data: Vec<u8> = (0..*size).map(|n| (n * 31 + i) as u8).collect();
+            fs::write(src.join(&rel), &data).unwrap();
+            fs::write(dst.join(&rel), &data).unwrap();
+            let time = fs::metadata(src.join(&rel)).unwrap().modified().unwrap();
+            File::options().write(true).open(dst.join(&rel)).unwrap().set_modified(time).unwrap();
+            let meta = fs::metadata(src.join(&rel)).unwrap();
+            files.push(ListedFile { rel, size: *size as u64, modified: meta.last_write_time() });
+        }
+        let cancel = AtomicBool::new(false);
+        let clean = check(&src, &dst, &files, None, &cancel, &mut |_, _, _| {}).unwrap();
+        assert_eq!((clean.files, clean.mismatched, clean.skipped), (sizes.len() as u64, 0, 0), "{clean:?}");
+
+        let mut flipped = 0;
+        for (i, size) in sizes.iter().enumerate().filter(|(_, s)| **s > 0) {
+            let path = dst.join(format!("f{i}.bin"));
+            let time = fs::metadata(&path).unwrap().modified().unwrap();
+            let mut data = fs::read(&path).unwrap();
+            data[size - 1] ^= 0xff;
+            fs::write(&path, data).unwrap();
+            File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+            flipped += 1;
+        }
+        let r = check(&src, &dst, &files, None, &cancel, &mut |_, _, _| {}).unwrap();
+        assert_eq!((r.mismatched, r.unfixed), (flipped, 0), "{r:?}");
+        assert!(!dst.join("f10.bin").exists() && dst.join("f0.bin").exists(), "damaged copies are removed");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -5,3 +5,6 @@ src-tauri/gen/
 *.log
 *.lst
 *.tsbuildinfo
+
+# Claude Code per-user permissions - may contain secrets from approved commands, never commit.
+.claude/settings.local.json
