@@ -194,11 +194,12 @@ pub struct Task {
     pub reuse_previous: bool,
     /// Quick full backup: before updating the previous full, read the files it would leave alone
     /// (same size and modified time as the source) and compare their content with the source
-    /// (`verify.rs`); a copy that differs or can't be read is replaced. Every `verify_every`-th
-    /// quick full backup (`TaskState.quick_fulls_since_verify`).
+    /// (`verify.rs`); a copy that differs or can't be read is replaced.
     pub verify_content: bool,
-    /// 1 = every quick full backup, N = every N-th.
-    pub verify_every: u32,
+    /// 1 = the whole backup on every quick full backup. N = one N-th of the files each time
+    /// (`VerifyPart`, in turn: `TaskState.verify_round`), so the whole backup is checked over N of
+    /// them and no single run takes much longer.
+    pub verify_parts: u32,
     /// On a full backup, delete incremental folders that ended up empty (no changes at that run).
     pub delete_empty_incrementals: bool,
     pub copy_empty_dirs: bool,
@@ -239,7 +240,7 @@ impl Default for Task {
             delete_before: false,
             reuse_previous: false,
             verify_content: false,
-            verify_every: 1,
+            verify_parts: 1,
             delete_empty_incrementals: true,
             copy_empty_dirs: false,
             vss_open_files: false,
@@ -315,7 +316,7 @@ impl Task {
     pub fn settle_retention(&mut self) {
         self.reuse_previous &= self.keeps_one_full();
         self.delete_before &= !self.reuse_previous;
-        self.verify_every = self.verify_every.max(1);
+        self.verify_parts = self.verify_parts.max(1);
     }
 
     /// The previous full backup is updated in place (`backup::reuses_previous_full`).
@@ -323,10 +324,11 @@ impl Task {
         self.reuse_previous && self.keeps_one_full()
     }
 
-    /// Whether the next quick full backup compares the backup's content with the source, given how
-    /// many quick full backups ran since the last check.
-    pub fn verifies_next(&self, since_last: u32) -> bool {
-        self.verify_content && self.reuses_previous_full() && since_last.saturating_add(1) >= self.verify_every.max(1)
+    /// The part of the backup the next quick full backup checks (`round` = `TaskState.verify_round`),
+    /// or None when there is no content check.
+    pub fn verify_part(&self, round: u32) -> Option<VerifyPart> {
+        let parts = self.verify_parts.max(1);
+        (self.verify_content && self.reuses_previous_full()).then_some(VerifyPart { index: round % parts, parts })
     }
 }
 
@@ -375,8 +377,9 @@ pub struct TaskState {
     /// The user asked for the next automatic run (scheduled, catch-up, drive connected) to be a
     /// full backup instead of the task's own mode. Cleared once a full backup completes.
     pub full_next: bool,
-    /// Quick full backups since the last one that checked the backup's content (`Task.verify_every`).
-    pub quick_fulls_since_verify: u32,
+    /// The part of the backup the next content check covers (`Task.verify_parts`); moves on each
+    /// time a check is completed.
+    pub verify_round: u32,
 }
 
 /// Size of a task's newest backup, shown in the task list.
@@ -501,6 +504,14 @@ pub struct SourceRun {
     pub verify: Option<VerifyReport>,
 }
 
+/// Which files a content check covers: those whose path falls in part `index` of `parts`
+/// (`verify::in_part`, a stable hash of the path, so each file belongs to the same part every time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifyPart {
+    pub index: u32,
+    pub parts: u32,
+}
+
 /// What the content check of a quick full backup found (`verify.rs`).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -517,6 +528,9 @@ pub struct VerifyReport {
     pub unfixed: u64,
     /// Source paths of the first mismatched files.
     pub paths: Vec<String>,
+    /// Which part of the backup was checked: `part` (1-based) of `parts`; 1 of 1 = all of it.
+    pub part: u32,
+    pub parts: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -750,15 +764,15 @@ pub struct FullSpace {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn content_check_every_nth_quick_full() {
-        let mut t = Task { reuse_previous: true, verify_content: true, verify_every: 3, ..Task::default() };
-        assert_eq!([0, 1, 2, 3].map(|n| t.verifies_next(n)), [false, false, true, true]);
-        t.verify_every = 0; // read from an older or hand-edited file: every time
-        assert!(t.verifies_next(0));
+    fn content_check_goes_round_the_parts() {
+        let mut t = Task { reuse_previous: true, verify_content: true, verify_parts: 3, ..Task::default() };
+        assert_eq!([0, 1, 2, 3].map(|n| t.verify_part(n).unwrap().index), [0, 1, 2, 0]);
+        t.verify_parts = 0; // a hand-edited file: the whole backup every time
+        assert_eq!(t.verify_part(7), Some(VerifyPart { index: 0, parts: 1 }));
         t.keep_count = 2; // no quick full backup: nothing to check
-        assert!(!t.verifies_next(5));
+        assert_eq!(t.verify_part(0), None);
         t.settle_retention();
-        assert_eq!(t.verify_every, 1);
+        assert_eq!(t.verify_parts, 1);
     }
 
     use super::*;

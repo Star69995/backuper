@@ -369,6 +369,8 @@ export function installDevMock() {
           skipped: 1,
           mismatched: 2,
           unfixed: 0,
+          part: 2,
+          parts: 4,
           paths: [`${sources[0].source}\\2024\\חשבוניות.xlsx`, `${sources[0].source}\\סריקות\\תעודת זהות.pdf`],
         },
       });

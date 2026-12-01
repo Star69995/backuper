@@ -93,9 +93,9 @@ function VerifyEditor({
   quickFull: boolean;
   set: <K extends keyof Task>(k: K, v: Task[K]) => void;
 }) {
-  // The last "every N" typed, so switching to "every backup" and back keeps it.
-  const lastEvery = useRef(t.verifyEvery > 1 ? t.verifyEvery : 4);
-  if (t.verifyEvery > 1) lastEvery.current = t.verifyEvery;
+  // The last number of parts typed, so switching to "all of it" and back keeps it.
+  const lastParts = useRef(t.verifyParts > 1 ? t.verifyParts : 4);
+  if (t.verifyParts > 1) lastParts.current = t.verifyParts;
   const on = quickFull && t.verifyContent;
   return (
     <div className="flex flex-col gap-2">
@@ -155,8 +155,9 @@ function VerifyEditor({
                   הבדיקה.
                 </li>
                 <li>
-                  הבדיקה קוראת את כל הקבצים פעמיים, מהמקור ומהגיבוי, ולכן גיבוי שבו היא רצה לוקח בערך כמו העתקה מלאה. כדי
-                  לחסוך זמן אפשר להריץ אותה רק בחלק מהגיבויים.
+                  הקבצים נקראים מהמקור ומהגיבוי במקביל. בדיקה של כל הגיבוי לוקחת בערך כמו העתקה מלאה (ובדרך כלל פחות ממחיקה
+                  והעתקה מחדש, כי קריאה מהירה מכתיבה ולא שוחקת את הכונן). כדי שאף גיבוי לא יתארך הרבה, אפשר לבדוק בכל פעם רק
+                  חלק מהקבצים, כל פעם חלק אחר, כך שכל הגיבוי נבדק במהלך כמה גיבויים.
                 </li>
               </ul>
             </div>
@@ -165,26 +166,26 @@ function VerifyEditor({
       />
       {on && (
         <div className="flex flex-wrap items-center gap-2 ps-1 text-[13px]">
-          <Segmented<"each" | "some">
-            value={t.verifyEvery > 1 ? "some" : "each"}
-            onChange={(v) => set("verifyEvery", v === "each" ? 1 : lastEvery.current)}
+          <Segmented<"all" | "parts">
+            value={t.verifyParts > 1 ? "parts" : "all"}
+            onChange={(v) => set("verifyParts", v === "all" ? 1 : lastParts.current)}
             options={[
-              { value: "each", label: "בכל גיבוי מלא מהיר" },
-              { value: "some", label: "רק בחלק מהגיבויים" },
+              { value: "all", label: "כל הגיבוי בכל פעם" },
+              { value: "parts", label: "חלק מהקבצים בכל פעם" },
             ]}
           />
-          {t.verifyEvery > 1 && (
-            <span className="flex items-center gap-2">
-              פעם בכל
+          {t.verifyParts > 1 && (
+            <span className="flex flex-wrap items-center gap-2">
+              כל הגיבוי נבדק במהלך
               <NumberInput
                 className="w-20"
                 min={2}
                 max={100}
-                value={t.verifyEvery}
-                onChange={(n) => set("verifyEvery", n)}
-                aria-label="מספר הגיבויים המלאים המהירים בין בדיקה לבדיקה"
+                value={t.verifyParts}
+                onChange={(n) => set("verifyParts", n)}
+                aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
               />
-              גיבויים מלאים מהירים
+              גיבויים מלאים מהירים (בכל אחד בערך <bdi dir="ltr">{Math.round(100 / t.verifyParts)}%</bdi> מהקבצים)
             </span>
           )}
         </div>

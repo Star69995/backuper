@@ -122,8 +122,8 @@ export interface Task {
   reusePrevious: boolean;
   /** Quick full backup: compare the copies it would leave alone with the source, byte by byte, and copy again those that differ. */
   verifyContent: boolean;
-  /** 1 = on every quick full backup, N = on every N-th. */
-  verifyEvery: number;
+  /** 1 = the whole backup on every quick full backup; N = a different N-th of the files each time, so the whole backup is checked over N of them. */
+  verifyParts: number;
   deleteEmptyIncrementals: boolean;
   copyEmptyDirs: boolean;
   /** Files another program holds open (Outlook mail, databases) are copied from a Volume Shadow Copy of the drive (needs admin permission). */
@@ -151,8 +151,8 @@ export interface TaskState {
   lastBackup?: LastBackup | null;
   /** The next automatic run (scheduled, catch-up, drive connected) is a full backup, once. */
   fullNext?: boolean;
-  /** Quick full backups since the last one that checked the backup's content (`Task.verifyEvery`). */
-  quickFullsSinceVerify?: number;
+  /** The part of the backup the next content check covers (`Task.verifyParts`). */
+  verifyRound?: number;
 }
 
 /** Size of a task's newest backup (all its sources). Full if any source made a full one. */
@@ -369,6 +369,9 @@ export interface VerifyReport {
   unfixed: number;
   /** Source paths of the first mismatched files. */
   paths: string[];
+  /** Which part of the backup was checked: `part` (1-based) of `parts`; 1 of 1 = all of it. */
+  part: number;
+  parts: number;
 }
 
 export interface RunRecord {
@@ -540,7 +543,7 @@ export const newTask = (): Task => ({
   deleteBefore: false,
   reusePrevious: false,
   verifyContent: false,
-  verifyEvery: 1,
+  verifyParts: 1,
   deleteEmptyIncrementals: true,
   copyEmptyDirs: false,
   vssOpenFiles: true,

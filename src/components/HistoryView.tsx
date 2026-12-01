@@ -363,7 +363,7 @@ async function errorsText(run: RunRecord, src: SourceRun, index: number, task: T
   if (src.targetFolder) lines.push(`target folder ${src.targetFolder}`);
   if (src.verify) {
     const v = src.verify;
-    lines.push(`content check: ${v.files} files (${v.bytes} bytes), mismatched ${v.mismatched}, unfixed ${v.unfixed}, skipped ${v.skipped}`);
+    lines.push(`content check part ${v.part ?? 1}/${v.parts ?? 1}: ${v.files} files (${v.bytes} bytes), mismatched ${v.mismatched}, unfixed ${v.unfixed}, skipped ${v.skipped}`);
     lines.push(...v.paths.map((p) => `    mismatched: ${p}`));
   }
   lines.push(...(src.debug ?? []));
@@ -429,6 +429,8 @@ function CopyErrorsButton({ text }: { text: () => Promise<string> }) {
 /** What the content check of a quick full backup found (`SourceRun.verify`). */
 function VerifyBlock({ report: v }: { report: VerifyReport }) {
   const bad = v.mismatched > 0;
+  // The whole backup is checked over several runs: say which part this one was.
+  const which = (v.parts ?? 1) > 1 ? ` (חלק ${v.part} מתוך ${v.parts} של הגיבוי)` : "";
   return (
     <div className={`flex flex-col gap-1.5 rounded-lg px-3 py-2 text-[13px] ${bad ? "bg-warn-soft text-warn" : "bg-hover/50"}`}>
       <div className="flex items-start gap-2">
@@ -436,14 +438,14 @@ function VerifyBlock({ report: v }: { report: VerifyReport }) {
         <span>
           {bad ? (
             <>
-              בדיקת התקינות: {fmtNumber(v.mismatched)} מתוך {fmtNumber(v.files)} קבצים בגיבוי לא היו זהים למקור (או שלא ניתן היה לקרוא
+              בדיקת התקינות{which}: {fmtNumber(v.mismatched)} מתוך {fmtNumber(v.files)} קבצים בגיבוי לא היו זהים למקור (או שלא ניתן היה לקרוא
               אותם), והם הועתקו מחדש בריצה הזו.
               {v.unfixed > 0 && ` ${fmtNumber(v.unfixed)} מהם לא הוחלפו: מחקו אותם מתיקיית הגיבוי והריצו את הגיבוי שוב.`} אם זה חוזר,
               ייתכן שכונן הגיבוי או החיבור אליו לא תקינים: בדקו את הכונן ונסו כבל או חיבור USB אחר.
             </>
           ) : (
             <>
-              בדיקת התקינות: התוכן של {fmtNumber(v.files)} קבצים בגיבוי (<bdi dir="ltr">{fmtBytes(v.bytes)}</bdi>) זהה למקור.
+              בדיקת התקינות{which}: התוכן של {fmtNumber(v.files)} קבצים בגיבוי (<bdi dir="ltr">{fmtBytes(v.bytes)}</bdi>) זהה למקור.
             </>
           )}
           {v.skipped > 0 &&

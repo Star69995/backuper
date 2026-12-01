@@ -33,23 +33,23 @@ type Key =
   | "copyEmptyDirs"
   | "filters"
   | "useGlobalFilters";
-type Values = Pick<Task, Key | "fullSchedule" | "keepCount" | "keepDays" | "verifyEvery">;
+type Values = Pick<Task, Key | "fullSchedule" | "keepCount" | "keepDays" | "verifyParts">;
 type Retention = Pick<Task, "keepMode" | "keepCount" | "keepDays">;
 
 /** "mode" covers mode + fullSchedule (full / incremental / combined); "keepMode" covers all retention fields;
- * "verifyContent" covers verifyEvery too. */
+ * "verifyContent" covers verifyParts too. */
 const valueOf = (k: Key, t: Values) =>
   k === "mode"
     ? { mode: t.mode, fullSchedule: t.fullSchedule }
     : k === "keepMode"
       ? { keepMode: t.keepMode, keepCount: t.keepCount, keepDays: t.keepDays }
       : k === "verifyContent"
-        ? { verifyContent: t.verifyContent, verifyEvery: t.verifyEvery }
+        ? { verifyContent: t.verifyContent, verifyParts: t.verifyParts }
         : t[k];
 
-function showVerify({ verifyContent, verifyEvery }: Pick<Task, "verifyContent" | "verifyEvery">) {
+function showVerify({ verifyContent, verifyParts }: Pick<Task, "verifyContent" | "verifyParts">) {
   if (!verifyContent) return "לא";
-  return verifyEvery > 1 ? `פעם בכל ${verifyEvery} גיבויים מלאים מהירים` : "בכל גיבוי מלא מהיר";
+  return verifyParts > 1 ? `חלק מהקבצים בכל פעם, כל הגיבוי במהלך ${verifyParts} גיבויים` : "כל הגיבוי בכל פעם";
 }
 
 function showKind(v: Pick<Task, "mode" | "fullSchedule">) {
@@ -74,7 +74,7 @@ const FIELDS: { key: Key; label: string; show: (v: ReturnType<typeof valueOf>) =
   {
     key: "verifyContent",
     label: "בדיקת תקינות הגיבוי",
-    show: (v) => showVerify(v as Pick<Task, "verifyContent" | "verifyEvery">),
+    show: (v) => showVerify(v as Pick<Task, "verifyContent" | "verifyParts">),
   },
   { key: "copyEmptyDirs", label: "העתקת תיקיות ריקות", show: (v) => yesNo(v as boolean) },
   {
@@ -116,7 +116,7 @@ export default function BulkEditDialog({
     deleteEmptyIncrementals: first.deleteEmptyIncrementals,
     reusePrevious: first.reusePrevious,
     verifyContent: first.verifyContent,
-    verifyEvery: first.verifyEvery,
+    verifyParts: first.verifyParts,
     copyEmptyDirs: first.copyEmptyDirs,
     filters: [],
     useGlobalFilters: first.useGlobalFilters,
@@ -215,7 +215,7 @@ export default function BulkEditDialog({
           />
         );
       case "verifyContent": {
-        const choice = !values.verifyContent ? "off" : values.verifyEvery > 1 ? "some" : "each";
+        const choice = !values.verifyContent ? "off" : values.verifyParts > 1 ? "some" : "each";
         return (
           <div className="flex flex-col gap-2">
             <Segmented<"off" | "each" | "some">
@@ -224,29 +224,29 @@ export default function BulkEditDialog({
                 setValues((x) => ({
                   ...x,
                   verifyContent: c !== "off",
-                  verifyEvery: c === "each" ? 1 : c === "some" ? Math.max(2, x.verifyEvery) : x.verifyEvery,
+                  verifyParts: c === "each" ? 1 : c === "some" ? Math.max(2, x.verifyParts) : x.verifyParts,
                 }));
                 setActive((a) => new Set(a).add("verifyContent"));
               }}
               options={[
                 { value: "off", label: "כבויה" },
-                { value: "each", label: "בכל גיבוי מלא מהיר" },
-                { value: "some", label: "רק בחלק מהגיבויים" },
+                { value: "each", label: "כל הגיבוי בכל פעם" },
+                { value: "some", label: "חלק מהקבצים בכל פעם" },
               ]}
             />
             {choice === "some" && (
               <span className="flex items-center gap-2 text-[13px]">
-                פעם בכל
+                כל הגיבוי נבדק במהלך
                 <NumberInput
                   className="w-20"
                   min={2}
                   max={100}
-                  value={values.verifyEvery}
+                  value={values.verifyParts}
                   onChange={(n) => {
-                    setValues((x) => ({ ...x, verifyEvery: n }));
+                    setValues((x) => ({ ...x, verifyParts: n }));
                     setActive((a) => new Set(a).add("verifyContent"));
                   }}
-                  aria-label="מספר הגיבויים המלאים המהירים בין בדיקה לבדיקה"
+                  aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
                 />
                 גיבויים מלאים מהירים
               </span>

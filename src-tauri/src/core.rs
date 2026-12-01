@@ -681,9 +681,9 @@ impl Core {
                             backup::source_estimates(&s.history, t, requested_mode(&job, t, full_next))
                         })
                         .unwrap_or_default(),
-                    // The content check, on every `verify_every`-th quick full backup.
-                    s.task(&job.task_id).is_some_and(|t| {
-                        t.verifies_next(s.states.get(&job.task_id).map_or(0, |st| st.quick_fulls_since_verify))
+                    // The content check of a quick full backup, and the part of the backup it covers this time.
+                    s.task(&job.task_id).and_then(|t| {
+                        t.verify_part(s.states.get(&job.task_id).map_or(0, |st| st.verify_round))
                     }),
                 )
             };
@@ -913,14 +913,10 @@ impl Core {
                 }
                 st.last_backup = Some(b);
             }
-            // Count quick full backups towards the next content check (`Task.verify_every`).
+            // A completed content check moves on to the next part of the backup (`Task.verify_parts`);
+            // one that was stopped or didn't run checks the same part next time.
             if record.sources.iter().any(|s| s.verify.is_some()) {
-                st.quick_fulls_since_verify = 0;
-            } else if task.reuses_previous_full()
-                && matches!(record.status, RunStatus::Success | RunStatus::Warning)
-                && record.sources.iter().any(|s| s.mode == Some(BackupMode::Full))
-            {
-                st.quick_fulls_since_verify = st.quick_fulls_since_verify.saturating_add(1);
+                st.verify_round = (st.verify_round + 1) % task.verify_parts.max(1);
             }
             s.save_states();
             s.add_history(record.clone());
