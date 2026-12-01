@@ -363,7 +363,7 @@ async function errorsText(run: RunRecord, src: SourceRun, index: number, task: T
   if (src.targetFolder) lines.push(`target folder ${src.targetFolder}`);
   if (src.verify) {
     const v = src.verify;
-    lines.push(`content check part ${v.part ?? 1}/${v.parts ?? 1}: ${v.files} files (${v.bytes} bytes), mismatched ${v.mismatched}, unfixed ${v.unfixed}, skipped ${v.skipped}`);
+    lines.push(`content check part ${v.part ?? 1}/${v.parts ?? 1}${v.limited ? " (time limit)" : ""}, ${v.seconds ?? "?"}s, of ${v.totalFiles ?? "?"} files: ${v.files} files (${v.bytes} bytes), mismatched ${v.mismatched}, unfixed ${v.unfixed}, skipped ${v.skipped}`);
     lines.push(...v.paths.map((p) => `    mismatched: ${p}`));
   }
   lines.push(...(src.debug ?? []));
@@ -430,7 +430,14 @@ function CopyErrorsButton({ text }: { text: () => Promise<string> }) {
 function VerifyBlock({ report: v }: { report: VerifyReport }) {
   const bad = v.mismatched > 0;
   // The whole backup is checked over several runs: say which part this one was.
-  const which = (v.parts ?? 1) > 1 ? ` (חלק ${v.part} מתוך ${v.parts} של הגיבוי)` : "";
+  const which =
+    (v.parts ?? 1) > 1
+      ? ` (חלק ${v.part} מתוך ${v.parts} של הגיבוי)`
+      : v.limited
+        ? ` (עד מגבלת הזמן: ${fmtNumber(v.files + v.skipped)} מתוך ${fmtNumber(v.totalFiles ?? 0)} קבצים, בערך ${
+            v.totalBytes ? Math.floor((v.bytes * 100) / v.totalBytes) : 0
+          }% מהגיבוי. הבדיקה תמשיך מאותה נקודה בגיבוי הבא)`
+        : "";
   return (
     <div className={`flex flex-col gap-1.5 rounded-lg px-3 py-2 text-[13px] ${bad ? "bg-warn-soft text-warn" : "bg-hover/50"}`}>
       <div className="flex items-start gap-2">

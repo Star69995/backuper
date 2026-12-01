@@ -59,7 +59,11 @@ export default function RunningCard({
   // Without exact totals (a scan still running, or an estimate from the last backup) the time is approximate.
   const approx = p.totals === "estimate";
   const etaRaw = useEta(p);
-  const eta = unknownTotal ? null : etaRaw.source;
+  const eta = unknownTotal || verifying ? null : etaRaw.source;
+  // The content check: its own time left, up to its time limit when it has one (it then stops and carries on next time).
+  const untilSecs = p.verifyUntil ? Math.max(0, (new Date(p.verifyUntil).getTime() - Date.now()) / 1000) : null;
+  const verifyLeft = !verifying || etaRaw.source === null ? untilSecs : untilSecs === null ? etaRaw.source : Math.min(etaRaw.source, untilSecs);
+  const verifyStops = untilSecs !== null && (etaRaw.source === null || untilSecs < etaRaw.source);
   const multi = p.sourceCount > 1;
   const after = p.sourceCount - p.sourceIndex;
   // Several sources: the bar and the main numbers are for the whole task when the later folders have
@@ -89,7 +93,12 @@ export default function RunningCard({
   ) : verifying ? (
     <span>
       נבדקו {fmtNumber(p.filesDone)} מתוך {fmtNumber(p.filesTotal)} קבצים, <bdi dir="ltr">{fmtBytes(p.bytesDone)}</bdi> מתוך{" "}
-      <bdi dir="ltr">{fmtBytes(p.bytesTotal)}</bdi>. ההעתקה מתחילה אחרי הבדיקה
+      <bdi dir="ltr">{fmtBytes(p.bytesTotal)}</bdi>.{" "}
+      {verifyLeft !== null &&
+        (verifyStops
+          ? `הבדיקה תיעצר בעוד ${fmtRemaining(verifyLeft)} (מגבלת הזמן) ותמשיך מאותה נקודה בגיבוי הבא. `
+          : `נותרו לבדיקה כ-${fmtRemaining(verifyLeft)}. `)}
+      ההעתקה מתחילה אחרי הבדיקה
     </span>
   ) : unknownTotal ? (
     <span>

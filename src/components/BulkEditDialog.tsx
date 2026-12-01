@@ -33,22 +33,23 @@ type Key =
   | "copyEmptyDirs"
   | "filters"
   | "useGlobalFilters";
-type Values = Pick<Task, Key | "fullSchedule" | "keepCount" | "keepDays" | "verifyParts">;
+type Values = Pick<Task, Key | "fullSchedule" | "keepCount" | "keepDays" | "verifyParts" | "verifyMinutes">;
 type Retention = Pick<Task, "keepMode" | "keepCount" | "keepDays">;
 
 /** "mode" covers mode + fullSchedule (full / incremental / combined); "keepMode" covers all retention fields;
- * "verifyContent" covers verifyParts too. */
+ * "verifyContent" covers verifyParts and verifyMinutes too. */
 const valueOf = (k: Key, t: Values) =>
   k === "mode"
     ? { mode: t.mode, fullSchedule: t.fullSchedule }
     : k === "keepMode"
       ? { keepMode: t.keepMode, keepCount: t.keepCount, keepDays: t.keepDays }
       : k === "verifyContent"
-        ? { verifyContent: t.verifyContent, verifyParts: t.verifyParts }
+        ? { verifyContent: t.verifyContent, verifyParts: t.verifyParts, verifyMinutes: t.verifyMinutes }
         : t[k];
 
-function showVerify({ verifyContent, verifyParts }: Pick<Task, "verifyContent" | "verifyParts">) {
+function showVerify({ verifyContent, verifyParts, verifyMinutes }: Pick<Task, "verifyContent" | "verifyParts" | "verifyMinutes">) {
   if (!verifyContent) return "לא";
+  if (verifyMinutes > 0) return `עד ${verifyMinutes} דקות בכל פעם, ממשיכה מאותה נקודה`;
   return verifyParts > 1 ? `חלק מהקבצים בכל פעם, כל הגיבוי במהלך ${verifyParts} גיבויים` : "כל הגיבוי בכל פעם";
 }
 
@@ -74,7 +75,7 @@ const FIELDS: { key: Key; label: string; show: (v: ReturnType<typeof valueOf>) =
   {
     key: "verifyContent",
     label: "בדיקת תקינות הגיבוי",
-    show: (v) => showVerify(v as Pick<Task, "verifyContent" | "verifyParts">),
+    show: (v) => showVerify(v as Pick<Task, "verifyContent" | "verifyParts" | "verifyMinutes">),
   },
   { key: "copyEmptyDirs", label: "העתקת תיקיות ריקות", show: (v) => yesNo(v as boolean) },
   {
@@ -117,6 +118,7 @@ export default function BulkEditDialog({
     reusePrevious: first.reusePrevious,
     verifyContent: first.verifyContent,
     verifyParts: first.verifyParts,
+    verifyMinutes: first.verifyMinutes,
     copyEmptyDirs: first.copyEmptyDirs,
     filters: [],
     useGlobalFilters: first.useGlobalFilters,
@@ -215,16 +217,23 @@ export default function BulkEditDialog({
           />
         );
       case "verifyContent": {
-        const choice = !values.verifyContent ? "off" : values.verifyParts > 1 ? "some" : "each";
+        const choice = !values.verifyContent
+          ? "off"
+          : values.verifyMinutes > 0
+            ? "time"
+            : values.verifyParts > 1
+              ? "some"
+              : "each";
         return (
           <div className="flex flex-col gap-2">
-            <Segmented<"off" | "each" | "some">
+            <Segmented<"off" | "each" | "some" | "time">
               value={choice}
               onChange={(c) => {
                 setValues((x) => ({
                   ...x,
                   verifyContent: c !== "off",
-                  verifyParts: c === "each" ? 1 : c === "some" ? Math.max(2, x.verifyParts) : x.verifyParts,
+                  verifyParts: c === "each" || c === "time" ? 1 : c === "some" ? Math.max(2, x.verifyParts) : x.verifyParts,
+                  verifyMinutes: c === "time" ? x.verifyMinutes || 30 : c === "off" ? x.verifyMinutes : 0,
                 }));
                 setActive((a) => new Set(a).add("verifyContent"));
               }}
@@ -232,6 +241,7 @@ export default function BulkEditDialog({
                 { value: "off", label: "כבויה" },
                 { value: "each", label: "כל הגיבוי בכל פעם" },
                 { value: "some", label: "חלק מהקבצים בכל פעם" },
+                { value: "time", label: "עד זמן מסוים בכל פעם" },
               ]}
             />
             {choice === "some" && (
@@ -249,6 +259,23 @@ export default function BulkEditDialog({
                   aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
                 />
                 גיבויים מלאים מהירים
+              </span>
+            )}
+            {choice === "time" && (
+              <span className="flex items-center gap-2 text-[13px]">
+                עד
+                <NumberInput
+                  className="w-20"
+                  min={1}
+                  max={1440}
+                  value={values.verifyMinutes}
+                  onChange={(n) => {
+                    setValues((x) => ({ ...x, verifyMinutes: n }));
+                    setActive((a) => new Set(a).add("verifyContent"));
+                  }}
+                  aria-label="כמה דקות הבדיקה יכולה להימשך בכל גיבוי"
+                />
+                דקות בכל גיבוי
               </span>
             )}
             <p className="text-xs text-muted">חלה רק על משימות עם גיבוי מלא מהיר.</p>

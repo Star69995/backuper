@@ -124,6 +124,8 @@ export interface Task {
   verifyContent: boolean;
   /** 1 = the whole backup on every quick full backup; N = a different N-th of the files each time, so the whole backup is checked over N of them. */
   verifyParts: number;
+  /** Minutes the check may take in each run (split between the sources), carrying on next time from where it stopped. 0 = no limit; when set, `verifyParts` doesn't apply. */
+  verifyMinutes: number;
   deleteEmptyIncrementals: boolean;
   copyEmptyDirs: boolean;
   /** Files another program holds open (Outlook mail, databases) are copied from a Volume Shadow Copy of the drive (needs admin permission). */
@@ -203,6 +205,8 @@ export interface Progress {
   /** Bytes the sources before the current one copied in this run. */
   earlierBytes: number;
   currentFile: string;
+  /** The content check stops at this time and carries on in the next backup. */
+  verifyUntil?: string | null;
 }
 
 export interface Job {
@@ -372,6 +376,23 @@ export interface VerifyReport {
   /** Which part of the backup was checked: `part` (1-based) of `parts`; 1 of 1 = all of it. */
   part: number;
   parts: number;
+  /** How long the check took. */
+  seconds?: number;
+  /** What the run set out to check (`files` of it were checked). */
+  totalFiles?: number;
+  totalBytes?: number;
+  /** The time limit ended the check early; the next run carries on from there. */
+  limited?: boolean;
+}
+
+/** How long checking a task's whole backup takes, estimated. */
+export interface VerifyEstimate {
+  bytes: number;
+  files: number;
+  /** Bytes per second. */
+  rate: number;
+  /** From earlier content checks; false = from the task's last copy (a guess). */
+  measured: boolean;
 }
 
 export interface RunRecord {
@@ -544,6 +565,7 @@ export const newTask = (): Task => ({
   reusePrevious: false,
   verifyContent: false,
   verifyParts: 1,
+  verifyMinutes: 0,
   deleteEmptyIncrementals: true,
   copyEmptyDirs: false,
   vssOpenFiles: true,

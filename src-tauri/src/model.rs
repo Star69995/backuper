@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -200,6 +201,10 @@ pub struct Task {
     /// (`VerifyPart`, in turn: `TaskState.verify_round`), so the whole backup is checked over N of
     /// them and no single run takes much longer.
     pub verify_parts: u32,
+    /// Minutes the content check may take in each run (split between the sources), carrying on from
+    /// where it stopped the next time (`TaskState.verify_after`). 0 = no time limit. When set,
+    /// `verify_parts` doesn't apply.
+    pub verify_minutes: u32,
     /// On a full backup, delete incremental folders that ended up empty (no changes at that run).
     pub delete_empty_incrementals: bool,
     pub copy_empty_dirs: bool,
@@ -241,6 +246,7 @@ impl Default for Task {
             reuse_previous: false,
             verify_content: false,
             verify_parts: 1,
+            verify_minutes: 0,
             delete_empty_incrementals: true,
             copy_empty_dirs: false,
             vss_open_files: false,
@@ -324,11 +330,23 @@ impl Task {
         self.reuse_previous && self.keeps_one_full()
     }
 
-    /// The part of the backup the next quick full backup checks (`round` = `TaskState.verify_round`),
-    /// or None when there is no content check.
-    pub fn verify_part(&self, round: u32) -> Option<VerifyPart> {
+    /// What the next quick full backup's content check covers, from the task's state (None = no
+    /// content check).
+    pub fn verify_plan(&self, state: Option<&TaskState>) -> Option<VerifyPlan> {
+        if !(self.verify_content && self.reuses_previous_full()) {
+            return None;
+        }
+        if self.verify_minutes > 0 {
+            let secs = self.verify_minutes as u64 * 60 / self.sources.len().max(1) as u64;
+            return Some(VerifyPlan {
+                part: VerifyPart { index: 0, parts: 1 },
+                limit: Some(std::time::Duration::from_secs(secs.max(60))),
+                after: state.map(|s| s.verify_after.clone()).unwrap_or_default(),
+            });
+        }
         let parts = self.verify_parts.max(1);
-        (self.verify_content && self.reuses_previous_full()).then_some(VerifyPart { index: round % parts, parts })
+        let round = state.map_or(0, |s| s.verify_round);
+        Some(VerifyPlan { part: VerifyPart { index: round % parts, parts }, limit: None, after: HashMap::new() })
     }
 }
 
@@ -380,6 +398,15 @@ pub struct TaskState {
     /// The part of the backup the next content check covers (`Task.verify_parts`); moves on each
     /// time a check is completed.
     pub verify_round: u32,
+    /// A content check with a time limit (`Task.verify_minutes`) carries on after this file the next
+    /// time: per source (`verify_key` of its path), the last file it got to (lowercase, relative).
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub verify_after: HashMap<String, String>,
+}
+
+/// The key of a source in `TaskState.verify_after`.
+pub fn verify_key(source: &str) -> String {
+    source.trim().trim_end_matches('\\').to_lowercase()
 }
 
 /// Size of a task's newest backup, shown in the task list.
@@ -512,6 +539,35 @@ pub struct VerifyPart {
     pub parts: u32,
 }
 
+/// What one run's content check covers (`Task::verify_plan`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct VerifyPlan {
+    pub part: VerifyPart,
+    /// How long each source's check may take; None = until it is done.
+    pub limit: Option<std::time::Duration>,
+    /// Per source (`verify_key`): carry on after this file (with a time limit).
+    pub after: HashMap<String, String>,
+}
+
+impl Default for VerifyPart {
+    fn default() -> Self {
+        Self { index: 0, parts: 1 }
+    }
+}
+
+/// How long checking a task's whole backup takes, estimated (`backup::verify_estimate`).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyEstimate {
+    /// Size and number of files of the backup (the latest full backups' indexes).
+    pub bytes: u64,
+    pub files: u64,
+    /// Bytes per second.
+    pub rate: u64,
+    /// The rate comes from earlier content checks; false = from the task's last copy (a guess).
+    pub measured: bool,
+}
+
 /// What the content check of a quick full backup found (`verify.rs`).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -531,6 +587,17 @@ pub struct VerifyReport {
     /// Which part of the backup was checked: `part` (1-based) of `parts`; 1 of 1 = all of it.
     pub part: u32,
     pub parts: u32,
+    /// How long the check took.
+    pub seconds: u64,
+    /// What the run set out to check (the part, or everything with a time limit) - `files` of it
+    /// were checked.
+    pub total_files: u64,
+    pub total_bytes: u64,
+    /// The time limit ended the check before it got through `total_files`.
+    pub limited: bool,
+    /// The last file it got to (lowercase, relative): with a time limit, the next run carries on after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -728,6 +795,8 @@ pub struct Progress {
     /// Bytes the sources before the current one copied in this run.
     pub earlier_bytes: u64,
     pub current_file: String,
+    /// The content check stops at this time (`Task.verify_minutes`) and carries on in the next backup.
+    pub verify_until: Option<DateTime<Local>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -766,11 +835,22 @@ mod tests {
     #[test]
     fn content_check_goes_round_the_parts() {
         let mut t = Task { reuse_previous: true, verify_content: true, verify_parts: 3, ..Task::default() };
-        assert_eq!([0, 1, 2, 3].map(|n| t.verify_part(n).unwrap().index), [0, 1, 2, 0]);
+        let part = |t: &Task, round| {
+            let st = TaskState { verify_round: round, ..Default::default() };
+            t.verify_plan(Some(&st)).map(|p| p.part)
+        };
+        assert_eq!([0, 1, 2, 3].map(|n| part(&t, n).unwrap().index), [0, 1, 2, 0]);
         t.verify_parts = 0; // a hand-edited file: the whole backup every time
-        assert_eq!(t.verify_part(7), Some(VerifyPart { index: 0, parts: 1 }));
+        assert_eq!(part(&t, 7), Some(VerifyPart { index: 0, parts: 1 }));
+        // A time limit: everything, from where the last check stopped, the time split between the sources.
+        t.verify_minutes = 10;
+        t.sources = vec![Source::default(), Source::default()];
+        let st = TaskState { verify_after: HashMap::from([("c:\\docs".into(), "a\\b.txt".into())]), ..Default::default() };
+        let plan = t.verify_plan(Some(&st)).unwrap();
+        assert_eq!((plan.part.parts, plan.limit), (1, Some(std::time::Duration::from_secs(300))));
+        assert_eq!(plan.after.get(&verify_key("C:\\Docs\\")).map(String::as_str), Some("a\\b.txt"));
         t.keep_count = 2; // no quick full backup: nothing to check
-        assert_eq!(t.verify_part(0), None);
+        assert_eq!(part(&t, 0), None);
         t.settle_retention();
         assert_eq!(t.verify_parts, 1);
     }

@@ -14,7 +14,8 @@
 use crate::engine::{native, CopyEngine, CopyJob, CopyStats, EngineEvent, Filters, ListedFile, Outcome, TotalsSource};
 use crate::manifest;
 use crate::{verify, vss};
-use crate::model::{BackupFolder, BackupMode, FullSpace, KeepMode, RunRecord, RunStatus, Source, SourceBackups, SourceRun, Task, VerifyPart, VerifyReport};
+use crate::model::{BackupFolder, BackupMode, FullSpace, KeepMode, RunRecord, RunStatus, Source, SourceBackups, SourceRun, Task, VerifyEstimate, VerifyPlan, VerifyReport};
+use crate::model::verify_key;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -712,7 +713,7 @@ fn verify_reused(
     source: &Path,
     work: &Path,
     filters: &Filters,
-    part: VerifyPart,
+    plan: &VerifyPlan,
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(EngineEvent),
 ) -> Option<Result<VerifyReport, String>> {
@@ -730,14 +731,34 @@ fn verify_reused(
     let (present, _) = present?;
     let mut index = HashMap::new();
     add_to_index(&mut index, present);
-    let files: Vec<ListedFile> = listing
+    let part = plan.part;
+    let mut files: Vec<ListedFile> = listing
         .files
         .into_iter()
         .filter(|f| !differs(f, &index) && verify::in_part(&f.rel, part))
         .collect();
+    // With a time limit: in a fixed order, starting after the file the last check got to, so the
+    // checks take turns through the whole backup.
+    let mut until = None;
+    if let Some(limit) = plan.limit {
+        files.sort_by_cached_key(|f| f.rel.to_lowercase());
+        if let Some(after) = plan.after.get(&verify_key(&source.to_string_lossy())) {
+            let start = files.partition_point(|f| f.rel.to_lowercase() <= *after);
+            files.rotate_left(start);
+        }
+        until = chrono::Duration::from_std(limit).ok().map(|d| Local::now() + d);
+    }
+    let deadline = plan.limit.map(|l| std::time::Instant::now() + l);
     let (files_total, bytes_total) = (files.len() as u64, files.iter().map(|f| f.size).sum());
-    let mut report = verify::check(source, work, &files, cancel, &mut |path, files_done, bytes_done| {
-        on_event(EngineEvent::Verifying { path: path.to_string(), files_done, files_total, bytes_done, bytes_total })
+    let mut report = verify::check(source, work, &files, deadline, cancel, &mut |path, files_done, bytes_done| {
+        on_event(EngineEvent::Verifying {
+            path: path.to_string(),
+            files_done,
+            files_total,
+            bytes_done,
+            bytes_total,
+            until,
+        })
     })?;
     (report.part, report.parts) = (part.index + 1, part.parts);
     Some(Ok(report))
@@ -747,7 +768,19 @@ fn verify_reused(
 fn verify_notes(r: &VerifyReport) -> Vec<String> {
     let mut notes = Vec::new();
     // "חלק 2 מתוך 4": the whole backup is checked over several runs.
-    let which = if r.parts > 1 { format!(" (חלק {} מתוך {} של הגיבוי)", r.part, r.parts) } else { String::new() };
+    let which = if r.parts > 1 {
+        format!(" (חלק {} מתוך {} של הגיבוי)", r.part, r.parts)
+    } else if r.limited {
+        // Stopped by the time limit: how far it got, out of everything.
+        let pct = if r.total_bytes > 0 { r.bytes * 100 / r.total_bytes } else { 0 };
+        format!(
+            " (עד מגבלת הזמן: {} מתוך {} קבצים, בערך {pct}% מהגיבוי; הבדיקה תמשיך מאותה נקודה בגיבוי הבא)",
+            r.files + r.skipped,
+            r.total_files
+        )
+    } else {
+        String::new()
+    };
     if r.mismatched == 0 {
         notes.push(format!("בדיקת התקינות{which}: התוכן של {} קבצים בגיבוי ({}) זהה למקור", r.files, fmt_bytes(r.bytes)));
     } else {
@@ -871,9 +904,9 @@ pub struct RunContext<'a> {
     /// the delete to go on), or the run is cancelled, or - given a limit - that long has passed.
     /// Returns true when it gave up waiting.
     pub await_deletes: &'a (dyn Fn(Option<std::time::Duration>) -> bool + Sync),
-    /// A quick full backup compares this part of the previous full's content with the source before
-    /// updating it (`Task::verify_part`, decided per run by the caller). None = no content check.
-    pub verify: Option<VerifyPart>,
+    /// A quick full backup compares (this part of) the previous full's content with the source before
+    /// updating it (`Task::verify_plan`, decided per run by the caller). None = no content check.
+    pub verify: Option<VerifyPlan>,
 }
 
 /// What a background scan compares the source with, to find how much a full copy will do.
@@ -991,6 +1024,37 @@ pub fn typical_rate(history: &[RunRecord], task_id: &str) -> Option<u64> {
             let secs = (r.finished_at - r.started_at).num_seconds();
             (r.bytes_copied >= MIN_BYTES && secs >= 10).then(|| r.bytes_copied / secs as u64)
         })
+}
+
+/// How long checking a task's whole backup takes: its size from the latest full backups' indexes
+/// (no walk), the speed from the task's newest content check that read enough to tell, else from
+/// its last copy (a guess: reading is usually at least as fast). None = no backup or no speed yet.
+pub fn verify_estimate(task: &Task, history: &[RunRecord]) -> Option<VerifyEstimate> {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    for s in &task.sources {
+        let all = list_backups(&task.destination, &sanitize_folder_name(&s.folder_name));
+        let Some(full) = all.iter().find(|b| b.kind == BackupMode::Full && !b.partial) else { continue };
+        if let Some(index) = manifest::read(Path::new(&full.path)) {
+            files += index.len() as u64;
+            bytes += index.iter().map(|f| f.size).sum::<u64>();
+        }
+    }
+    if bytes == 0 {
+        return None;
+    }
+    let checked = history.iter().filter(|r| r.task_id == task.id).find_map(|r| {
+        let (b, secs) = r
+            .sources
+            .iter()
+            .filter_map(|s| s.verify.as_ref())
+            .fold((0u64, 0u64), |(b, t), v| (b + v.bytes, t + v.seconds));
+        (b >= 64 << 20 && secs >= 10).then(|| b / secs)
+    });
+    let (rate, measured) = match checked {
+        Some(r) => (r, true),
+        None => (typical_rate(history, &task.id)?, false),
+    };
+    Some(VerifyEstimate { bytes, files, rate, measured })
 }
 
 /// Bytes each source of a task is expected to copy in a run of this mode: what its last good run
@@ -1174,9 +1238,9 @@ pub fn backup_source(
             }
             // The update below leaves alone what matches the source by size and time: check that
             // those copies really hold the source's content, and have the update copy the others again.
-            if let Some(part) = ctx.verify.filter(|_| reused) {
+            if let Some(plan) = ctx.verify.as_ref().filter(|_| reused) {
                 on_event(EngineEvent::Phase("verifying"));
-                match verify_reused(&source, &work, &src_filters, part, ctx.cancel, on_event) {
+                match verify_reused(&source, &work, &src_filters, plan, ctx.cancel, on_event) {
                     None => {
                         run.status = Some(RunStatus::Cancelled);
                         run.message = stopped_message(&work, discard_stopped(ctx, &work, discard_safe));
@@ -1572,8 +1636,8 @@ mod tests {
         fresh: AtomicBool,
         scheduled: AtomicBool,
         skip_scan: AtomicBool,
-        /// `TaskState.verify_round`: the part a content check covers.
-        verify_round: std::sync::atomic::AtomicU32,
+        /// `TaskState` for the content check (`verify_round`, `verify_after`).
+        verify_state: Mutex<crate::model::TaskState>,
         filters: Filters,
     }
 
@@ -1591,7 +1655,7 @@ mod tests {
                 fresh: AtomicBool::new(false),
                 scheduled: AtomicBool::new(false),
                 skip_scan: AtomicBool::new(false),
-                verify_round: Default::default(),
+                verify_state: Default::default(),
                 filters,
             }
         }
@@ -1614,7 +1678,7 @@ mod tests {
                 exact_progress: false,
                 delete_failed: &|_, _, _| {},
                 await_deletes: &|_| false,
-                verify: t.verify_part(self.verify_round.load(Ordering::SeqCst)),
+                verify: t.verify_plan(Some(&self.verify_state.lock().unwrap())),
             };
             let logs = self.root.clone();
             run_task(
@@ -2220,7 +2284,7 @@ mod tests {
         let (src, dst) = (env.root.join("Src"), env.root.join("dst"));
         fs::create_dir_all(&src).unwrap();
         // One file in each of the two parts.
-        let part = |index| VerifyPart { index, parts: 2 };
+        let part = |index| crate::model::VerifyPart { index, parts: 2 };
         let names: Vec<String> = (0..)
             .map(|i| format!("f{i}.txt"))
             .scan((None, None), |found, name| {
@@ -2251,7 +2315,7 @@ mod tests {
             fs::File::options().write(true).open(&copy).unwrap().set_modified(time).unwrap();
         }
         for (round, day) in [(0, "02"), (1, "03")] {
-            env.verify_round.store(round, Ordering::SeqCst);
+            env.verify_state.lock().unwrap().verify_round = round;
             let r = env.run(&t, BackupMode::Full, &format!("2026-10-{day} 03:00"));
             let v = r[0].verify.as_ref().unwrap();
             assert_eq!((v.part, v.parts, v.files, v.mismatched), (round + 1, 2, 1, 1), "{v:?}");
@@ -2260,6 +2324,36 @@ mod tests {
             let fixed = &names[round as usize];
             assert_eq!(fs::read_to_string(folder.join(fixed)).unwrap(), format!("content of {fixed}"));
         }
+    }
+
+    /// With a time limit the check stops when the time is up (after at least one file) and the next
+    /// one carries on after the last file it got to, wrapping round at the end.
+    #[test]
+    fn timed_content_check_carries_on_where_it_stopped() {
+        let env = Env::new();
+        let (src, copy) = (env.root.join("Src"), env.root.join("copy"));
+        for d in [&src, &copy] {
+            fs::create_dir_all(d.join("sub")).unwrap();
+        }
+        let names = ["b.txt", "A.txt", "sub\\c.txt"];
+        for n in names {
+            fs::write(src.join(n), n).unwrap();
+            fs::copy(src.join(n), copy.join(n)).unwrap();
+            let time = fs::metadata(src.join(n)).unwrap().modified().unwrap();
+            fs::File::options().write(true).open(copy.join(n)).unwrap().set_modified(time).unwrap();
+        }
+        let mut plan = VerifyPlan { limit: Some(std::time::Duration::ZERO), ..Default::default() };
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let r = verify_reused(&src, &copy, &Filters::default(), &plan, &AtomicBool::new(false), &mut |_| {})
+                .unwrap()
+                .unwrap();
+            assert_eq!((r.files, r.total_files, r.limited), (1, 3, true), "{r:?}");
+            let last = r.last.unwrap();
+            plan.after.insert(verify_key(&src.to_string_lossy()), last.clone());
+            seen.push(last);
+        }
+        assert_eq!(seen, ["a.txt", "b.txt", "sub\\c.txt", "a.txt"]);
     }
 
     /// A task saved by an older version may hold a quick full and delete-before together: nothing is
@@ -2312,7 +2406,7 @@ mod tests {
             fresh: AtomicBool::new(false),
             scheduled: AtomicBool::new(false),
             skip_scan: AtomicBool::new(false),
-            verify_round: Default::default(),
+            verify_state: Default::default(),
             filters: crate::filters::compile(&[
                 crate::model::FilterRule::Folder { value: "cache".into() },
                 crate::model::FilterRule::Extension { value: "tmp".into() },
@@ -2344,7 +2438,7 @@ mod tests {
             fresh: AtomicBool::new(false),
             scheduled: AtomicBool::new(false),
             skip_scan: AtomicBool::new(false),
-            verify_round: Default::default(),
+            verify_state: Default::default(),
             filters: crate::filters::compile(&[
                 crate::model::FilterRule::Folder { value: "cache".into() },
                 crate::model::FilterRule::Pattern { value: "b.txt".into() },
@@ -2934,7 +3028,7 @@ mod tests {
             fresh: AtomicBool::new(false),
             scheduled: AtomicBool::new(false),
             skip_scan: AtomicBool::new(false),
-            verify_round: Default::default(),
+            verify_state: Default::default(),
             filters: crate::filters::compile(&[crate::model::FilterRule::Include { value: "*.lrcat".into() }]),
         };
         with_rule.run(&t, BackupMode::Full, "2026-10-02 03:00");

@@ -197,6 +197,7 @@ pub fn run() {
             commands::folders_among,
             commands::disk_space,
             commands::full_space,
+            commands::verify_estimate,
             commands::open_path,
             commands::preview_schedule,
             commands::check_regex,

@@ -590,6 +590,8 @@ export function installDevMock() {
       laterBytes: 3_400_000_000,
       earlierBytes: 1_250_000_000,
       currentFile: "C:\\Users\\User\\Pictures\\2025\\טיול צפון\\IMG_4821.jpg",
+      // ?verify=time: the check has a time limit that ends it in 20 minutes.
+      verifyUntil: new URLSearchParams(location.search).get("verify") === "time" ? new Date(mockCopyStart + 20 * 60_000).toISOString() : null,
     },
   });
 
@@ -661,6 +663,9 @@ export function installDevMock() {
         return (a.paths as string[]).map((p) =>
           /^e:/i.test(p) ? { free: 412_000_000_000, total: 1_000_000_000_000 } : /^f:/i.test(p) ? null : { free: 18_500_000_000, total: 500_000_000_000 },
         );
+      case "verify_estimate":
+        // A saved task with ~480 GB backed up, checked before at ~95 MB/s (a new task has none).
+        return a.taskId ? { bytes: 480_000_000_000, files: 182_400, rate: 95_000_000, measured: true } : null;
       case "full_space":
         // The next full backup weighs ~20 GB; a task with delete-before frees 12 GB of it first.
         return (a.taskIds as string[]).map((id) => ({

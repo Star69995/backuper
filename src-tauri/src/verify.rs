@@ -23,6 +23,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::time::Instant;
 
 /// Read size. A multiple of every sector size, as unbuffered reads need.
 const CHUNK: usize = 4 << 20;
@@ -279,14 +280,18 @@ fn replace_later(path: &Path) -> bool {
 
 /// Compares each of `files` (relative to both roots, listed in the source with the size and time
 /// the backup copy has too) between `source` and `target`. Copies that differ are dealt with by
-/// `replace_later`. `on_progress(file, files_done, bytes_done)`. None = cancelled.
+/// `replace_later`. `on_progress(file, files_done, bytes_done)`. Past `deadline` it stops before
+/// the next file (`VerifyReport.limited`; at least one file is checked, and the one in progress is
+/// finished). None = cancelled.
 pub fn check(
     source: &Path,
     target: &Path,
     files: &[ListedFile],
+    deadline: Option<Instant>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(&str, u64, u64),
 ) -> Option<VerifyReport> {
+    let started = Instant::now();
     let unbuffered = crate::engine::native::is_local_path(target);
     let decided = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -300,7 +305,7 @@ pub fn check(
     let result = std::thread::scope(|scope| {
         let (decided_ref, stop_ref) = (&decided, &stop);
         scope.spawn(move || read_targets(target, files, unbuffered, decided_ref, stop_ref, free_rx, piece_tx));
-        let result = compare_all(source, files, &pipe, &decided, cancel, &mut damaged, on_progress);
+        let result = compare_all(source, files, &pipe, &decided, deadline, cancel, &mut damaged, on_progress);
         // Ends the reader wherever it waits: the flag between reads, the dropped channels in a send / receive.
         stop.store(true, Ordering::SeqCst);
         drop(pipe);
@@ -311,16 +316,21 @@ pub fn check(
     let unfixed = damaged.iter().filter(|rel| !replace_later(&target.join(rel))).count() as u64;
     result.map(|mut r| {
         r.unfixed = unfixed;
+        r.seconds = started.elapsed().as_secs();
+        r.total_files = files.len() as u64;
+        r.total_bytes = files.iter().map(|f| f.size).sum();
         r
     })
 }
 
 /// `damaged` gets the copies to replace (relative paths).
+#[allow(clippy::too_many_arguments)]
 fn compare_all(
     source: &Path,
     files: &[ListedFile],
     pipe: &Pipe,
     decided: &AtomicUsize,
+    deadline: Option<Instant>,
     cancel: &AtomicBool,
     damaged: &mut Vec<String>,
     on_progress: &mut dyn FnMut(&str, u64, u64),
@@ -331,6 +341,10 @@ fn compare_all(
     for (i, f) in files.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return None;
+        }
+        if files_done > 0 && deadline.is_some_and(|d| Instant::now() >= d) {
+            report.limited = true;
+            break;
         }
         on_progress(&f.rel, files_done, bytes_done);
         let src_path = source.join(&f.rel);
@@ -376,6 +390,7 @@ fn compare_all(
             Compared::Skipped => report.skipped += 1,
             Compared::Cancelled => return None,
         }
+        report.last = Some(f.rel.to_lowercase());
         files_done += 1;
         bytes_done = base + f.size;
     }

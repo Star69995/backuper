@@ -175,7 +175,15 @@ pub enum EngineEvent {
     FileBytes(u64),
     /// Where the content check of a quick full backup stands (phase "verifying"): `path` = the file
     /// being compared, relative to the source.
-    Verifying { path: String, files_done: u64, files_total: u64, bytes_done: u64, bytes_total: u64 },
+    /// `until` = the time limit (`Task.verify_minutes`) ends the check then.
+    Verifying {
+        path: String,
+        files_done: u64,
+        files_total: u64,
+        bytes_done: u64,
+        bytes_total: u64,
+        until: Option<chrono::DateTime<chrono::Local>>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

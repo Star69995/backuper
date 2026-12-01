@@ -28,6 +28,9 @@ import {
   describeRetention,
   describeSchedule,
   exampleFolderName,
+  fmtBytes,
+  fmtNumber,
+  fmtRemaining,
   joinPath,
   KEEP_MODE_LABEL,
   KIND_LABEL,
@@ -37,7 +40,17 @@ import {
   taskDrives,
   taskKind,
 } from "../lib/format";
-import { type BackupMode, type DriveAction, type FilterRule, type KeepMode, keepsOneFull, settleRetention, type Source, type Task } from "../types";
+import {
+  type BackupMode,
+  type DriveAction,
+  type FilterRule,
+  type KeepMode,
+  keepsOneFull,
+  settleRetention,
+  type Source,
+  type Task,
+  type VerifyEstimate,
+} from "../types";
 import { AdminPermissionOffer, useAdminPermission } from "./adminPermission";
 import FilterRulesEditor, { describeFilter } from "./FilterRulesEditor";
 import { GENERAL_GROUP, GroupInput } from "./groups";
@@ -83,6 +96,76 @@ const KEEP_HINT: Record<KeepMode, string> = {
 };
 
 /** How long old backups are kept: by count, by days, or forever. */
+type VerifyScope = "all" | "parts" | "time";
+
+/** `api.verifyEstimate` for a saved task (undefined while loading, null when not known yet). */
+function useVerifyEstimate(taskId: string) {
+  const [estimate, setEstimate] = useState<VerifyEstimate | null | undefined>(undefined);
+  useEffect(() => {
+    if (!taskId) return setEstimate(null);
+    let live = true;
+    api
+      .verifyEstimate(taskId)
+      .then((e) => live && setEstimate(e))
+      .catch(() => live && setEstimate(null));
+    return () => {
+      live = false;
+    };
+  }, [taskId]);
+  return estimate;
+}
+
+/** How long the content check takes, from the task's earlier checks or its last copy. */
+function VerifyTime({ task: t, scope, estimate }: { task: Task; scope: VerifyScope; estimate: VerifyEstimate | null | undefined }) {
+  if (estimate === undefined) return null;
+  const sources = t.sources.filter((s) => s.path.trim()).length;
+  const text = (() => {
+    if (!estimate || estimate.rate <= 0) {
+      return t.id
+        ? "הזמן שהבדיקה לוקחת יוערך אחרי הגיבוי המלא הבא של המשימה."
+        : "הזמן שהבדיקה לוקחת יוערך אחרי הגיבוי המלא הראשון של המשימה.";
+    }
+    const whole = estimate.bytes / estimate.rate;
+    const size = (
+      <>
+        <bdi dir="ltr">{fmtBytes(estimate.bytes)}</bdi>, {fmtNumber(estimate.files)} קבצים
+      </>
+    );
+    const basis = estimate.measured
+      ? "לפי מהירות הבדיקות הקודמות"
+      : "הערכה גסה לפי מהירות ההעתקה האחרונה, תדויק אחרי הבדיקה הראשונה";
+    if (scope === "all") {
+      return (
+        <>
+          בדיקה של כל הגיבוי ({size}) לוקחת בערך {fmtRemaining(whole)} ({basis}).
+        </>
+      );
+    }
+    if (scope === "parts") {
+      return (
+        <>
+          כל גיבוי יתארך בגלל הבדיקה בערך {fmtRemaining(whole / t.verifyParts)}. בדיקה של כל הגיבוי ({size}) לוקחת בערך{" "}
+          {fmtRemaining(whole)} ({basis}).
+        </>
+      );
+    }
+    const runs = Math.max(1, Math.ceil(whole / (Math.max(1, t.verifyMinutes) * 60)));
+    return (
+      <>
+        {runs === 1 ? "כל הגיבוי ייבדק בכל גיבוי" : `כל הגיבוי ייבדק במהלך בערך ${fmtNumber(runs)} גיבויים`}: בדיקה של כל
+        הגיבוי ({size}) לוקחת בערך {fmtRemaining(whole)} ({basis}).
+        {sources > 1 && ` הזמן מתחלק בין ${sources} תיקיות המקור.`}
+      </>
+    );
+  })();
+  return (
+    <div className="flex items-start gap-2 ps-1 text-xs text-muted">
+      <Clock size={14} className="mt-0.5 shrink-0" />
+      <span>{text}</span>
+    </div>
+  );
+}
+
 /** The content check of a quick full backup: on/off, and on every quick full backup or every N-th. */
 function VerifyEditor({
   task: t,
@@ -93,9 +176,17 @@ function VerifyEditor({
   quickFull: boolean;
   set: <K extends keyof Task>(k: K, v: Task[K]) => void;
 }) {
-  // The last number of parts typed, so switching to "all of it" and back keeps it.
+  // The last number of parts / minutes typed, so switching to another way and back keeps it.
   const lastParts = useRef(t.verifyParts > 1 ? t.verifyParts : 4);
   if (t.verifyParts > 1) lastParts.current = t.verifyParts;
+  const lastMinutes = useRef(t.verifyMinutes > 0 ? t.verifyMinutes : 30);
+  if (t.verifyMinutes > 0) lastMinutes.current = t.verifyMinutes;
+  const scope: VerifyScope = t.verifyMinutes > 0 ? "time" : t.verifyParts > 1 ? "parts" : "all";
+  const setScope = (v: VerifyScope) => {
+    set("verifyMinutes", v === "time" ? lastMinutes.current : 0);
+    set("verifyParts", v === "parts" ? lastParts.current : 1);
+  };
+  const estimate = useVerifyEstimate(t.id);
   const on = quickFull && t.verifyContent;
   return (
     <div className="flex flex-col gap-2">
@@ -157,7 +248,13 @@ function VerifyEditor({
                 <li>
                   הקבצים נקראים מהמקור ומהגיבוי במקביל. בדיקה של כל הגיבוי לוקחת בערך כמו העתקה מלאה (ובדרך כלל פחות ממחיקה
                   והעתקה מחדש, כי קריאה מהירה מכתיבה ולא שוחקת את הכונן). כדי שאף גיבוי לא יתארך הרבה, אפשר לבדוק בכל פעם רק
-                  חלק מהקבצים, כל פעם חלק אחר, כך שכל הגיבוי נבדק במהלך כמה גיבויים.
+                  חלק מהקבצים, כל פעם חלק אחר, כך שכל הגיבוי נבדק במהלך כמה גיבויים. או להגביל את הבדיקה לזמן מסוים בכל
+                  גיבוי: כשהזמן נגמר היא נעצרת (הקובץ שבבדיקה נבדק עד הסוף), והגיבוי הבא ממשיך מאותה נקודה. עם כמה תיקיות
+                  מקור, הזמן מתחלק ביניהן.
+                </li>
+                <li>
+                  מתחת לבחירה מופיעה הערכה של הזמן: אחרי בדיקה אחת לפי המהירות שלה, ולפני כן לפי מהירות ההעתקה האחרונה של
+                  המשימה.
                 </li>
               </ul>
             </div>
@@ -166,15 +263,30 @@ function VerifyEditor({
       />
       {on && (
         <div className="flex flex-wrap items-center gap-2 ps-1 text-[13px]">
-          <Segmented<"all" | "parts">
-            value={t.verifyParts > 1 ? "parts" : "all"}
-            onChange={(v) => set("verifyParts", v === "all" ? 1 : lastParts.current)}
+          <Segmented<VerifyScope>
+            value={scope}
+            onChange={setScope}
             options={[
               { value: "all", label: "כל הגיבוי בכל פעם" },
               { value: "parts", label: "חלק מהקבצים בכל פעם" },
+              { value: "time", label: "עד זמן מסוים בכל פעם" },
             ]}
           />
-          {t.verifyParts > 1 && (
+          {scope === "time" && (
+            <span className="flex flex-wrap items-center gap-2">
+              עד
+              <NumberInput
+                className="w-20"
+                min={1}
+                max={1440}
+                value={t.verifyMinutes}
+                onChange={(n) => set("verifyMinutes", n)}
+                aria-label="כמה דקות הבדיקה יכולה להימשך בכל גיבוי"
+              />
+              דקות בכל גיבוי, והגיבוי הבא ממשיך מאותה נקודה
+            </span>
+          )}
+          {scope === "parts" && (
             <span className="flex flex-wrap items-center gap-2">
               כל הגיבוי נבדק במהלך
               <NumberInput
@@ -190,6 +302,7 @@ function VerifyEditor({
           )}
         </div>
       )}
+      {on && <VerifyTime task={t} scope={scope} estimate={estimate} />}
     </div>
   );
 }

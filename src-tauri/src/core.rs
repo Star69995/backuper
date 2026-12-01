@@ -682,9 +682,7 @@ impl Core {
                         })
                         .unwrap_or_default(),
                     // The content check of a quick full backup, and the part of the backup it covers this time.
-                    s.task(&job.task_id).and_then(|t| {
-                        t.verify_part(s.states.get(&job.task_id).map_or(0, |st| st.verify_round))
-                    }),
+                    s.task(&job.task_id).and_then(|t| t.verify_plan(s.states.get(&job.task_id))),
                 )
             };
             let Some(task) = task else { continue };
@@ -741,6 +739,7 @@ impl Core {
                 later_bytes: later_bytes(0),
                 earlier_bytes: 0,
                 current_file: String::new(),
+                verify_until: None,
             };
             self.cancel.store(false, Ordering::SeqCst);
             self.discard.store(false, Ordering::SeqCst);
@@ -812,6 +811,8 @@ impl Core {
                                 ) = (0, 0, 0, 0);
                                 progress.totals = "unknown".into();
                                 progress.current_file.clear();
+                                progress.copy_started_at = None;
+                                progress.verify_until = None;
                             }
                             progress.phase = p.into();
                             if p == "vss" && crate::elevation::cached() != crate::model::AdminPermission::On {
@@ -862,8 +863,11 @@ impl Core {
                             progress.current_file = path;
                         }
                         EngineEvent::FileBytes(n) => progress.bytes_done = done_before + n.min(pending_size),
-                        EngineEvent::Verifying { path, files_done, files_total, bytes_done, bytes_total } => {
+                        EngineEvent::Verifying { path, files_done, files_total, bytes_done, bytes_total, until } => {
                             progress.phase = "verifying".into();
+                            // The check's own time estimate counts from its start.
+                            progress.copy_started_at.get_or_insert_with(Local::now);
+                            progress.verify_until = until;
                             progress.files_done = files_done;
                             progress.files_total = files_total;
                             progress.bytes_done = bytes_done;
@@ -917,6 +921,12 @@ impl Core {
             // one that was stopped or didn't run checks the same part next time.
             if record.sources.iter().any(|s| s.verify.is_some()) {
                 st.verify_round = (st.verify_round + 1) % task.verify_parts.max(1);
+            }
+            // With a time limit, each source's next check carries on after the last file this one got to.
+            for s in &record.sources {
+                if let Some(last) = s.verify.as_ref().and_then(|v| v.last.clone()) {
+                    st.verify_after.insert(crate::model::verify_key(&s.source), last);
+                }
             }
             s.save_states();
             s.add_history(record.clone());

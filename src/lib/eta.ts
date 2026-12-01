@@ -52,7 +52,8 @@ export function useEta(p: Progress, now = Date.now()): Eta {
   samples.push({ t: now, bytes: p.bytesDone });
   while (samples.length > 1 && now - samples[1].t >= WINDOW_MS) samples.shift();
 
-  if (p.phase !== "copying" || p.bytesTotal <= 0 || p.totals === "unknown") return { source: null, total: null };
+  if ((p.phase !== "copying" && p.phase !== "verifying") || p.bytesTotal <= 0 || p.totals === "unknown")
+    return { source: null, total: null };
   const rate = copyRate(samples, now, p);
   if (!rate || rate <= 0) return { source: null, total: null };
   const source = Math.max(0, (p.bytesTotal - p.bytesDone) / rate);
