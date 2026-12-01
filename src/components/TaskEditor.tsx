@@ -15,10 +15,11 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { useUnsaved } from "../lib/unsaved";
 import {
@@ -27,6 +28,9 @@ import {
   describeRetention,
   describeSchedule,
   exampleFolderName,
+  fmtBytes,
+  fmtNumber,
+  fmtRemaining,
   joinPath,
   KEEP_MODE_LABEL,
   KIND_LABEL,
@@ -36,7 +40,17 @@ import {
   taskDrives,
   taskKind,
 } from "../lib/format";
-import { type BackupMode, type DriveAction, type FilterRule, type KeepMode, keepsOneFull, settleRetention, type Source, type Task } from "../types";
+import {
+  type BackupMode,
+  type DriveAction,
+  type FilterRule,
+  type KeepMode,
+  keepsOneFull,
+  settleRetention,
+  type Source,
+  type Task,
+  type VerifyEstimate,
+} from "../types";
 import { AdminPermissionOffer, useAdminPermission } from "./adminPermission";
 import FilterRulesEditor, { describeFilter } from "./FilterRulesEditor";
 import { GENERAL_GROUP, GroupInput } from "./groups";
@@ -82,6 +96,252 @@ const KEEP_HINT: Record<KeepMode, string> = {
 };
 
 /** How long old backups are kept: by count, by days, or forever. */
+export type VerifyScope = "all" | "parts" | "time";
+
+/** `api.verifyEstimate` for a saved task (undefined while loading, null when not known yet). */
+function useVerifyEstimate(taskId: string) {
+  const [estimate, setEstimate] = useState<VerifyEstimate | null | undefined>(undefined);
+  useEffect(() => {
+    if (!taskId) return setEstimate(null);
+    let live = true;
+    api
+      .verifyEstimate(taskId)
+      .then((e) => live && setEstimate(e))
+      .catch(() => live && setEstimate(null));
+    return () => {
+      live = false;
+    };
+  }, [taskId]);
+  return estimate;
+}
+
+/** How long the content check takes, from the task's earlier checks or its last copy. */
+function VerifyTime({ task: t, scope, estimate }: { task: Task; scope: VerifyScope; estimate: VerifyEstimate | null | undefined }) {
+  if (estimate === undefined) return null;
+  const sources = t.sources.filter((s) => s.path.trim()).length;
+  const text = (() => {
+    if (!estimate || estimate.rate <= 0) {
+      return t.id
+        ? "הזמן שהבדיקה לוקחת יוערך אחרי הגיבוי המלא הבא של המשימה."
+        : "הזמן שהבדיקה לוקחת יוערך אחרי הגיבוי המלא הראשון של המשימה.";
+    }
+    const whole = estimate.bytes / estimate.rate;
+    const size = (
+      <>
+        <bdi dir="ltr">{fmtBytes(estimate.bytes)}</bdi>, {fmtNumber(estimate.files)} קבצים
+      </>
+    );
+    const basis = estimate.measured
+      ? "לפי מהירות הבדיקות הקודמות"
+      : "הערכה גסה לפי מהירות ההעתקה האחרונה, תדויק אחרי הבדיקה הראשונה";
+    if (scope === "all") {
+      return (
+        <>
+          בדיקה של כל הגיבוי ({size}) לוקחת בערך {fmtRemaining(whole)} ({basis}).
+        </>
+      );
+    }
+    if (scope === "parts") {
+      return (
+        <>
+          כל גיבוי יתארך בגלל הבדיקה בערך {fmtRemaining(whole / t.verifyParts)}. בדיקה של כל הגיבוי ({size}) לוקחת בערך{" "}
+          {fmtRemaining(whole)} ({basis}).
+        </>
+      );
+    }
+    const runs = Math.max(1, Math.ceil(whole / (Math.max(1, t.verifyMinutes) * 60)));
+    return (
+      <>
+        {runs === 1 ? "כל הגיבוי ייבדק בכל גיבוי" : `כל הגיבוי ייבדק במהלך בערך ${fmtNumber(runs)} גיבויים`}: בדיקה של כל
+        הגיבוי ({size}) לוקחת בערך {fmtRemaining(whole)} ({basis}).
+        {sources > 1 && ` הזמן מתחלק בין ${sources} תיקיות המקור.`}
+      </>
+    );
+  })();
+  return (
+    <div className="flex items-start gap-2 ps-1 text-xs text-muted">
+      <Clock size={14} className="mt-0.5 shrink-0" />
+      <span>{text}</span>
+    </div>
+  );
+}
+
+/**
+ * How much of the backup each content check covers: all of it, a part per quick full backup, or what fits in some
+ * minutes. The task editor's row, also used by the quick-backup offer's dialog.
+ */
+export function VerifyScopeRow({
+  scope,
+  parts,
+  minutes,
+  onScope,
+  onParts,
+  onMinutes,
+  partsNote,
+}: {
+  scope: VerifyScope;
+  parts: number;
+  minutes: number;
+  onScope: (v: VerifyScope) => void;
+  onParts: (n: number) => void;
+  onMinutes: (n: number) => void;
+  /** Shown after the parts line (the dialog explains there what the number stands for). */
+  partsNote?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 ps-1 text-[13px]">
+      <Segmented<VerifyScope>
+        value={scope}
+        onChange={onScope}
+        options={[
+          { value: "all", label: "כל הגיבוי בכל פעם" },
+          { value: "parts", label: "חלק מהקבצים בכל פעם" },
+          { value: "time", label: "עד זמן מסוים בכל פעם" },
+        ]}
+      />
+      {scope === "time" && (
+        <span className="flex flex-wrap items-center gap-2">
+          עד
+          <NumberInput
+            className="w-20"
+            min={1}
+            max={1440}
+            value={minutes}
+            onChange={onMinutes}
+            aria-label="כמה דקות הבדיקה יכולה להימשך בכל גיבוי"
+          />
+          דקות בכל גיבוי, והגיבוי הבא ממשיך מאותה נקודה
+        </span>
+      )}
+      {scope === "parts" && (
+        <span className="flex flex-wrap items-center gap-2">
+          כל הגיבוי נבדק במהלך
+          <NumberInput
+            className="w-20"
+            min={2}
+            max={100}
+            value={parts}
+            onChange={onParts}
+            aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
+          />
+          גיבויים מלאים מהירים (בכל אחד בערך <bdi dir="ltr">{Math.round(100 / parts)}%</bdi> מהקבצים)
+          {partsNote}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The content check of a quick full backup: on/off, and on every quick full backup or every N-th. */
+function VerifyEditor({
+  task: t,
+  quickFull,
+  set,
+}: {
+  task: Task;
+  quickFull: boolean;
+  set: <K extends keyof Task>(k: K, v: Task[K]) => void;
+}) {
+  // The last number of parts / minutes typed, so switching to another way and back keeps it.
+  const lastParts = useRef(t.verifyParts > 1 ? t.verifyParts : 4);
+  if (t.verifyParts > 1) lastParts.current = t.verifyParts;
+  const lastMinutes = useRef(t.verifyMinutes > 0 ? t.verifyMinutes : 30);
+  if (t.verifyMinutes > 0) lastMinutes.current = t.verifyMinutes;
+  const scope: VerifyScope = t.verifyMinutes > 0 ? "time" : t.verifyParts > 1 ? "parts" : "all";
+  const setScope = (v: VerifyScope) => {
+    set("verifyMinutes", v === "time" ? lastMinutes.current : 0);
+    set("verifyParts", v === "parts" ? lastParts.current : 1);
+  };
+  const estimate = useVerifyEstimate(t.id);
+  const on = quickFull && t.verifyContent;
+  return (
+    <div className="flex flex-col gap-2">
+      <Toggle
+        checked={on}
+        onChange={(v) => set("verifyContent", v)}
+        disabled={!quickFull}
+        label={
+          <span className="flex items-center gap-1.5">
+            <ShieldCheck size={14} /> בדיקת תקינות הגיבוי
+          </span>
+        }
+        description={
+          !quickFull
+            ? "זמינה רק עם גיבוי מלא מהיר. גיבוי מלא רגיל מעתיק כל קובץ מחדש בכל פעם."
+            : "מוודאת שהקבצים בגיבוי באמת זהים למקור, ומעתיקה מחדש קובץ שנפגם. הסיכון בלעדיה נמוך מאוד, אבל קובץ פגום לא יתוקן לבד."
+        }
+        help={
+          quickFull && (
+            <div className="flex flex-col gap-2">
+              <p className="font-medium text-fg">למה צריך את זה</p>
+              <p>
+                גיבוי מלא מהיר לא מעתיק שוב קובץ שהגודל ושעת השינוי שלו זהים למקור. אם העותק בגיבוי נפגם בלי שהגודל והשעה
+                השתנו, בזמן ההעתקה או אחר כך כשהוא שמור על הדיסק, שום דבר לא יגרום להעתיק אותו שוב. הוא יישאר פגום, וזה יתגלה
+                רק כשתנסו לשחזר אותו.
+              </p>
+              <p className="font-medium text-fg">מה הסיכון בלי הבדיקה: נמוך מאוד</p>
+              <ul className="list-disc ps-5 flex flex-col gap-1">
+                <li>
+                  הדיסקים וחיבור ה-USB בודקים את הנתונים בעצמם. שגיאה שהם מזהים מופיעה בגיבוי כשגיאה ולא עוברת בשקט, והעתקה
+                  שנקטעה באמצע מועתקת מחדש בגיבוי הבא מעצמה.
+                </li>
+                <li>
+                  פגיעה שקטה קורה בעיקר כשחומרה מתחילה להתקלקל: כונן גיבוי ישן, כבל או מארז USB תקולים, או זיכרון פגום במחשב.
+                  במקרה כזה בדרך כלל נפגע יותר מקובץ אחד.
+                </li>
+                <li>
+                  קובץ פגום בגיבוי מזיק רק אם צריך לשחזר דווקא אותו. כל עוד הקובץ המקורי במחשב תקין, שום דבר לא אבד.
+                </li>
+                <li>
+                  כדאי להפעיל כשהגיבוי הוא מה שיישאר אם המחשב יתקלקל, ויש בו דברים שאסור לאבד (תמונות, מסמכים), ובמיוחד כשכונן
+                  הגיבוי חיצוני או ישן.
+                </li>
+              </ul>
+              <p className="font-medium text-fg">איך היא עובדת</p>
+              <ul className="list-disc ps-5 flex flex-col gap-1">
+                <li>
+                  לפני העדכון, כל קובץ שלא היה מועתק נקרא גם מהמקור וגם מהגיבוי, והתוכן מושווה בית אחרי בית. הגיבוי נקרא
+                  ישירות מהדיסק ולא מהזיכרון של Windows.
+                </li>
+                <li>
+                  קובץ שהתוכן שלו שונה, או שאי אפשר לקרוא אותו בגיבוי, מועתק מחדש באותה ריצה. הריצה מסתיימת באזהרה, ובפרטי
+                  הריצה מופיעה רשימת הקבצים.
+                </li>
+                <li>
+                  לא נבדקים קבצים שתוכנה אחרת מחזיקה פתוחים, קבצי ענן שנמצאים רק בענן (OneDrive), וקבצים שהשתנו בזמן
+                  הבדיקה.
+                </li>
+                <li>
+                  הקבצים נקראים מהמקור ומהגיבוי במקביל. בדיקה של כל הגיבוי לוקחת בערך כמו העתקה מלאה (ובדרך כלל פחות ממחיקה
+                  והעתקה מחדש, כי קריאה מהירה מכתיבה ולא שוחקת את הכונן). כדי שאף גיבוי לא יתארך הרבה, אפשר לבדוק בכל פעם רק
+                  חלק מהקבצים, כל פעם חלק אחר, כך שכל הגיבוי נבדק במהלך כמה גיבויים. או להגביל את הבדיקה לזמן מסוים בכל
+                  גיבוי: כשהזמן נגמר היא נעצרת (הקובץ שבבדיקה נבדק עד הסוף), והגיבוי הבא ממשיך מאותה נקודה. עם כמה תיקיות
+                  מקור, הזמן מתחלק ביניהן.
+                </li>
+                <li>
+                  מתחת לבחירה מופיעה הערכה של הזמן: אחרי בדיקה אחת לפי המהירות שלה, ולפני כן לפי מהירות ההעתקה האחרונה של
+                  המשימה.
+                </li>
+              </ul>
+            </div>
+          )
+        }
+      />
+      {on && (
+        <VerifyScopeRow
+          scope={scope}
+          parts={t.verifyParts}
+          minutes={t.verifyMinutes}
+          onScope={setScope}
+          onParts={(n) => set("verifyParts", n)}
+          onMinutes={(n) => set("verifyMinutes", n)}
+        />
+      )}
+      {on && <VerifyTime task={t} scope={scope} estimate={estimate} />}
+    </div>
+  );
+}
+
 export function RetentionEditor({ value, onChange }: { value: Retention; onChange: (v: Retention) => void }) {
   const { keepMode, keepCount, keepDays } = value;
   const set = (patch: Partial<Retention>) => onChange({ keepMode, keepCount, keepDays, ...patch });
@@ -583,7 +843,7 @@ export default function TaskEditor({
                       </li>
                       <li>
                         אם גודל ושעת השינוי זהים בדיוק, הקובץ לא יועתק גם אם התוכן שונה. זה קורה רק כשתוכנה משחזרת במכוון את
-                        שעת השינוי המקורית.
+                        שעת השינוי המקורית, או כשהעותק בגיבוי נפגם (נדיר מאוד). בדיקת התקינות שלמטה תופסת את המקרים האלה.
                       </li>
                       <li>קבצים שנמחקו מהמקור נמחקים גם מהתיקייה.</li>
                       <li>
@@ -595,6 +855,7 @@ export default function TaskEditor({
                 )
               }
             />
+            {keepsOne && <VerifyEditor task={t} quickFull={quickFull} set={set} />}
             {t.keepMode !== "all" && (
               <Toggle
                 checked={t.deleteBefore && !quickFull}

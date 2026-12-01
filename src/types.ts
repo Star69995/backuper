@@ -120,6 +120,12 @@ export interface Task {
   keepDays: number;
   deleteBefore: boolean;
   reusePrevious: boolean;
+  /** Quick full backup: compare the copies it would leave alone with the source, byte by byte, and copy again those that differ. */
+  verifyContent: boolean;
+  /** 1 = the whole backup on every quick full backup; N = a different N-th of the files each time, so the whole backup is checked over N of them. */
+  verifyParts: number;
+  /** Minutes the check may take in each run (split between the sources), carrying on next time from where it stopped. 0 = no limit; when set, `verifyParts` doesn't apply. */
+  verifyMinutes: number;
   deleteEmptyIncrementals: boolean;
   copyEmptyDirs: boolean;
   /** Files another program holds open (Outlook mail, databases) are copied from a Volume Shadow Copy of the drive (needs admin permission). */
@@ -147,6 +153,8 @@ export interface TaskState {
   lastBackup?: LastBackup | null;
   /** The next automatic run (scheduled, catch-up, drive connected) is a full backup, once. */
   fullNext?: boolean;
+  /** The part of the backup the next content check covers (`Task.verifyParts`). */
+  verifyRound?: number;
 }
 
 /** Size of a task's newest backup (all its sources). Full if any source made a full one. */
@@ -177,7 +185,7 @@ export interface Progress {
   taskId: string;
   taskName: string;
   mode: BackupMode;
-  phase: "scanning" | "deleting" | "pruning" | "vss" | "copying";
+  phase: "scanning" | "deleting" | "pruning" | "verifying" | "vss" | "copying";
   startedAt: string;
   sourceIndex: number;
   sourceCount: number;
@@ -199,6 +207,8 @@ export interface Progress {
   /** Bytes the sources before the current one copied in this run. */
   earlierBytes: number;
   currentFile: string;
+  /** The content check stops at this time and carries on in the next backup. */
+  verifyUntil?: string | null;
 }
 
 export interface Job {
@@ -348,6 +358,43 @@ export interface SourceRun {
   logFile: string | null;
   /** How the source was copied (engine command line, volumes...); only in the copied error text. */
   debug?: string[];
+  /** The content check of a quick full backup, when it ran. */
+  verify?: VerifyReport;
+}
+
+/** What the content check of a quick full backup found. */
+export interface VerifyReport {
+  /** Files compared with the source, and their size. */
+  files: number;
+  bytes: number;
+  /** Not checked: unreadable in the source (in use, cloud only) or changed while being read. */
+  skipped: number;
+  /** Copies whose content differed or couldn't be read: copied again in the same run. */
+  mismatched: number;
+  /** Of those, copies that couldn't be replaced. */
+  unfixed: number;
+  /** Source paths of the first mismatched files. */
+  paths: string[];
+  /** Which part of the backup was checked: `part` (1-based) of `parts`; 1 of 1 = all of it. */
+  part: number;
+  parts: number;
+  /** How long the check took. */
+  seconds?: number;
+  /** What the run set out to check (`files` of it were checked). */
+  totalFiles?: number;
+  totalBytes?: number;
+  /** The time limit ended the check early; the next run carries on from there. */
+  limited?: boolean;
+}
+
+/** How long checking a task's whole backup takes, estimated. */
+export interface VerifyEstimate {
+  bytes: number;
+  files: number;
+  /** Bytes per second. */
+  rate: number;
+  /** From earlier content checks; false = from the task's last copy (a guess). */
+  measured: boolean;
 }
 
 export interface RunRecord {
@@ -518,6 +565,9 @@ export const newTask = (): Task => ({
   keepDays: 30,
   deleteBefore: false,
   reusePrevious: false,
+  verifyContent: false,
+  verifyParts: 1,
+  verifyMinutes: 0,
   deleteEmptyIncrementals: true,
   copyEmptyDirs: false,
   vssOpenFiles: true,

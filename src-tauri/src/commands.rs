@@ -531,6 +531,19 @@ pub async fn full_space(core: CoreState<'_>, task_ids: Vec<String>) -> Result<Ve
     .map_err(|e| e.to_string())
 }
 
+/// `backup::verify_estimate`: how long checking the task's whole backup would take (None = not known yet).
+#[tauri::command]
+pub async fn verify_estimate(core: CoreState<'_>, task_id: String) -> Result<Option<crate::model::VerifyEstimate>, String> {
+    let (task, history) = {
+        let store = core.store.lock().unwrap();
+        (store.task(&task_id).cloned(), store.history.clone())
+    };
+    let Some(task) = task else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || backup::verify_estimate(&task, &history))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
     // Explorer runs a file it is handed, and a quote would end the argument: folders only.

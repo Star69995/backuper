@@ -7,6 +7,7 @@ import DrivePromptDialog from "./components/DrivePromptDialog";
 import HelpView from "./components/HelpView";
 import HistoryView from "./components/HistoryView";
 import NoticeDialog from "./components/NoticeDialog";
+import { QuickBackupSideOffer } from "./components/QuickBackupOffer";
 import SettingsView from "./components/SettingsView";
 import TasksView from "./components/TasksView";
 import UpdateDialog from "./components/UpdateDialog";
@@ -90,6 +91,7 @@ export default function App() {
         <div className="flex gap-1 md:mt-auto md:flex-col">
           <AdminPermissionSideOffer onDone={refresh} />
           <VssSideOffer snap={snap} onDone={refresh} />
+          <QuickBackupSideOffer snap={snap} onDone={refresh} />
           {updateFound && (
             <button
               type="button"

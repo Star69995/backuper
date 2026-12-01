@@ -10,6 +10,7 @@ import type {
   CobianNaming,
   DiskSpace,
   FullSpace,
+  VerifyEstimate,
   ImportPreview,
   ImportSplit,
   Progress,
@@ -65,6 +66,8 @@ export const api = {
   /** Free space on the drive of each path (null = drive not connected), same order. */
   diskSpace: (paths: string[]) => invoke<(DiskSpace | null)[]>("disk_space", { paths }),
   fullSpace: (taskIds: string[]) => invoke<(FullSpace | null)[]>("full_space", { taskIds }),
+  /** How long checking the task's whole backup would take (null = not known yet). */
+  verifyEstimate: (taskId: string) => invoke<VerifyEstimate | null>("verify_estimate", { taskId }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   previewSchedule: (schedule: Schedule) => invoke<string[]>("preview_schedule", { schedule }),
   /** Validates a regex filter, explains it, and tries it on `sample` (a file or folder name). */

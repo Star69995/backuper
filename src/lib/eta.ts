@@ -45,13 +45,15 @@ export interface Eta {
 
 export function useEta(p: Progress, now = Date.now()): Eta {
   const ref = useRef<{ key: string; samples: Sample[] }>({ key: "", samples: [] });
-  const key = `${p.runId}/${p.sourceIndex}`;
+  // The content check before a quick full backup counts its own bytes: start over when the copy begins.
+  const key = `${p.runId}/${p.sourceIndex}/${p.phase === "verifying" ? "verify" : "copy"}`;
   if (ref.current.key !== key) ref.current = { key, samples: [] };
   const { samples } = ref.current;
   samples.push({ t: now, bytes: p.bytesDone });
   while (samples.length > 1 && now - samples[1].t >= WINDOW_MS) samples.shift();
 
-  if (p.phase !== "copying" || p.bytesTotal <= 0 || p.totals === "unknown") return { source: null, total: null };
+  if ((p.phase !== "copying" && p.phase !== "verifying") || p.bytesTotal <= 0 || p.totals === "unknown")
+    return { source: null, total: null };
   const rate = copyRate(samples, now, p);
   if (!rate || rate <= 0) return { source: null, total: null };
   const source = Math.max(0, (p.bytesTotal - p.bytesDone) / rate);

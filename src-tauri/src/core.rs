@@ -661,7 +661,7 @@ impl Core {
     fn worker_loop(&self) {
         loop {
             let job = self.next_job();
-            let (task, logs_dir, global_filters, exact_progress, background_totals, expected_rate, full_next, estimates) = {
+            let (task, logs_dir, global_filters, exact_progress, background_totals, expected_rate, full_next, estimates, verify) = {
                 let s = self.store.lock().unwrap();
                 (
                     // `Settings.vss_all_tasks`: open files through VSS in every task, whatever its own switch says.
@@ -681,6 +681,8 @@ impl Core {
                             backup::source_estimates(&s.history, t, requested_mode(&job, t, full_next))
                         })
                         .unwrap_or_default(),
+                    // The content check of a quick full backup, and the part of the backup it covers this time.
+                    s.task(&job.task_id).and_then(|t| t.verify_plan(s.states.get(&job.task_id))),
                 )
             };
             let Some(task) = task else { continue };
@@ -737,6 +739,7 @@ impl Core {
                 later_bytes: later_bytes(0),
                 earlier_bytes: 0,
                 current_file: String::new(),
+                verify_until: None,
             };
             self.cancel.store(false, Ordering::SeqCst);
             self.discard.store(false, Ordering::SeqCst);
@@ -762,6 +765,7 @@ impl Core {
                 exact_progress,
                 delete_failed: &|p, e, blocking| self.report_problem(&task, p, e, blocking),
                 await_deletes: &|wait| self.await_delete_problems(&task.id, wait),
+                verify,
             };
             // The bytes of the files finished so far, and the size of the one in progress (counted when it ends).
             let mut done_before = 0u64;
@@ -797,6 +801,19 @@ impl Core {
                             force = true;
                         }
                         EngineEvent::Phase(p) => {
+                            // The content check's counters aren't the copy's.
+                            if progress.phase == "verifying" && p != "verifying" {
+                                (
+                                    progress.files_done,
+                                    progress.files_total,
+                                    progress.bytes_done,
+                                    progress.bytes_total,
+                                ) = (0, 0, 0, 0);
+                                progress.totals = "unknown".into();
+                                progress.current_file.clear();
+                                progress.copy_started_at = None;
+                                progress.verify_until = None;
+                            }
                             progress.phase = p.into();
                             if p == "vss" && crate::elevation::cached() != crate::model::AdminPermission::On {
                                 // Windows is about to ask for admin permission, possibly while the window is hidden
@@ -846,6 +863,18 @@ impl Core {
                             progress.current_file = path;
                         }
                         EngineEvent::FileBytes(n) => progress.bytes_done = done_before + n.min(pending_size),
+                        EngineEvent::Verifying { path, files_done, files_total, bytes_done, bytes_total, until } => {
+                            progress.phase = "verifying".into();
+                            // The check's own time estimate counts from its start.
+                            progress.copy_started_at.get_or_insert_with(Local::now);
+                            progress.verify_until = until;
+                            progress.files_done = files_done;
+                            progress.files_total = files_total;
+                            progress.bytes_done = bytes_done;
+                            progress.bytes_total = bytes_total;
+                            progress.totals = "exact".into();
+                            progress.current_file = path;
+                        }
                     }
                     if force || last_emit.elapsed() >= Duration::from_millis(200) {
                         last_emit = Instant::now();
@@ -887,6 +916,17 @@ impl Core {
                     st.full_next = false;
                 }
                 st.last_backup = Some(b);
+            }
+            // A completed content check moves on to the next part of the backup (`Task.verify_parts`);
+            // one that was stopped or didn't run checks the same part next time.
+            if record.sources.iter().any(|s| s.verify.is_some()) {
+                st.verify_round = (st.verify_round + 1) % task.verify_parts.max(1);
+            }
+            // With a time limit, each source's next check carries on after the last file this one got to.
+            for s in &record.sources {
+                if let Some(last) = s.verify.as_ref().and_then(|v| v.last.clone()) {
+                    st.verify_after.insert(crate::model::verify_key(&s.source), last);
+                }
             }
             s.save_states();
             s.add_history(record.clone());
