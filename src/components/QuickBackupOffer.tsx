@@ -1,10 +1,11 @@
-import { Check, ChevronDown, ChevronLeft, RefreshCw } from "lucide-react";
+import { ChevronLeft, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { api, errorText } from "../api";
 import { taskKind } from "../lib/format";
 import { keepsOneFull, type Schedule, type Snapshot, settleRetention, type Task } from "../types";
 import { useFeedback } from "./feedback";
-import { Checkbox, cx, inputCls, Menu } from "./ui";
+import { VerifyScopeRow, type VerifyScope } from "./TaskEditor";
+import { Checkbox, cx } from "./ui";
 
 // The side menu's offer of a quick full backup (reusePrevious) with a content check from time to time
 // (verifyContent, a part of the files each run): shown while some task that makes full backups updates
@@ -12,18 +13,19 @@ import { Checkbox, cx, inputCls, Menu } from "./ui";
 
 const DISMISSED_KEY = "backuper.quickOfferDismissed";
 
-/** How often the whole backup is checked. A period is turned into a part per full backup, task by task. */
-type How = "d60" | "d30" | "d7" | "all" | "time";
+/**
+ * How the content check runs, as in the task editor. `parts` null = the default: the whole backup checked once in
+ * two months, which is a different number of quick full backups for each task (its full schedule decides).
+ */
+interface How {
+  scope: VerifyScope;
+  parts: number | null;
+  minutes: number;
+}
 
-const HOW: { value: How; label: string }[] = [
-  { value: "d60", label: "כל הגיבוי נבדק פעם בחודשיים (מומלץ)" },
-  { value: "d30", label: "כל הגיבוי נבדק פעם בחודש" },
-  { value: "d7", label: "כל הגיבוי נבדק פעם בשבוע" },
-  { value: "all", label: "כל הגיבוי בכל גיבוי מלא" },
-  { value: "time", label: "עד 30 דקות בכל גיבוי מלא" },
-];
-const DEFAULT_HOW: How = "d60";
-const PERIOD_DAYS: Partial<Record<How, number>> = { d60: 60, d30: 30, d7: 7 };
+const DEFAULT_HOW: How = { scope: "parts", parts: null, minutes: 30 };
+/** The default period, in days. */
+const DEFAULT_DAYS = 60;
 
 /** The schedule whose runs are full backups: the task's own for a full task, the full schedule of a combined one. */
 const fullSchedule = (t: Task): Schedule | null => (t.mode === "full" ? t.schedule : t.fullSchedule);
@@ -53,14 +55,16 @@ function partsFor(t: Task, days: number) {
   return perDay === null ? MANUAL_PARTS : Math.min(100, Math.max(1, Math.round(days * perDay)));
 }
 
+/** Over how many quick full backups the whole backup is checked in `how`, for this task (1 = in every one). */
+const partsOf = (t: Task, how: How) => (how.scope === "parts" ? (how.parts ?? partsFor(t, DEFAULT_DAYS)) : 1);
+
 /** What the offer switches on (`verifyMinutes` and `verifyParts` are alternatives). */
 function quickFields(t: Task, how: How): Pick<Task, "reusePrevious" | "verifyContent" | "verifyParts" | "verifyMinutes"> {
-  const days = PERIOD_DAYS[how];
   return {
     reusePrevious: true,
     verifyContent: true,
-    verifyParts: days ? partsFor(t, days) : 1,
-    verifyMinutes: how === "time" ? 30 : 0,
+    verifyParts: partsOf(t, how),
+    verifyMinutes: how.scope === "time" ? how.minutes : 0,
   };
 }
 
@@ -90,11 +94,11 @@ function writeDismissed(ids: string[]) {
 
 /** One line per task: how the chosen way comes out for it. */
 function hintFor(t: Task, how: How) {
-  if (how === "all") return "כל הגיבוי בכל גיבוי מלא";
-  if (how === "time") return "עד 30 דקות בכל גיבוי מלא";
-  const parts = partsFor(t, PERIOD_DAYS[how]!);
-  if (fullsPerDay(fullSchedule(t)) === null) return `כל הגיבוי במהלך ${MANUAL_PARTS} גיבויים (לפי הגיבוי הידני)`;
-  return parts === 1 ? "כל הגיבוי בכל גיבוי מלא" : `כל הגיבוי במהלך ${parts} גיבויים מלאים`;
+  if (how.scope === "time") return `עד ${how.minutes} דקות בכל גיבוי מלא`;
+  const parts = partsOf(t, how);
+  if (parts <= 1) return "כל הגיבוי בכל גיבוי מלא";
+  if (how.parts === null && fullsPerDay(fullSchedule(t)) === null) return `כל הגיבוי במהלך ${parts} גיבויים (לפי הגיבוי הידני)`;
+  return `כל הגיבוי במהלך ${parts} גיבויים מלאים`;
 }
 
 /** The dialog's body: which tasks get it (all, unless unticked) and how the check runs. `onChange` hands the choice to the caller. */
@@ -113,6 +117,10 @@ function Choice({ tasks, onChange }: { tasks: Task[]; onChange: (c: { ids: strin
     else next.delete(id);
     update(next, how);
   };
+  // The number shown while it is the default: what the chosen tasks get (the first one's when they differ).
+  const chosen = tasks.filter((t) => picked.has(t.id));
+  const autoParts = Math.max(2, partsFor(chosen[0] ?? tasks[0], DEFAULT_DAYS));
+  const differ = chosen.some((t) => partsFor(t, DEFAULT_DAYS) !== partsFor(chosen[0], DEFAULT_DAYS));
   return (
     <div className="flex flex-col gap-3">
       <p>
@@ -120,7 +128,7 @@ function Choice({ tasks, onChange }: { tasks: Task[]; onChange: (c: { ids: strin
       </p>
       <p>
         כדי שקובץ שנפגם בגיבוי לא יישאר פגום בשקט, מופעלת גם בדיקת תקינות: בכל גיבוי מלא נבדק חלק מהקבצים (השוואת תוכן מול
-        המקור), כך שכל הגיבוי נבדק מדי פעם (ברירת המחדל: פעם בחודשיים, אפשר לשנות בהגדרות בדיקה). קובץ שנמצא שונה מועתק מחדש.
+        המקור), כך שכל הגיבוי נבדק מדי פעם (ברירת המחדל: פעם בחודשיים). קובץ שנמצא שונה מועתק מחדש.
       </p>
       <div className="flex flex-col gap-1.5 rounded-lg border border-line p-2.5">
         {tasks.map((t) => (
@@ -144,31 +152,37 @@ function Choice({ tasks, onChange }: { tasks: Task[]; onChange: (c: { ids: strin
           הגדרות בדיקה
         </button>
         {more && (
-          <div className="flex flex-col gap-1.5 ps-5">
-            <span className="text-[13px] text-muted">באיזו תדירות לבדוק את תוכן הגיבוי</span>
-            <Menu
-              fill
-              items={HOW.map((h) => ({
-                label: h.label,
-                icon: how === h.value ? <Check size={14} /> : undefined,
-                onClick: () => update(picked, h.value),
-              }))}
-              trigger={(open) => (
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  onClick={open}
-                  className={cx(inputCls, "flex w-full cursor-pointer items-center justify-between gap-2 text-start")}
-                >
-                  <span className="truncate">{HOW.find((h) => h.value === how)!.label}</span>
-                  <ChevronDown size={14} className="shrink-0 text-muted" />
-                </button>
-              )}
+          <div className="flex flex-col gap-2 ps-5">
+            <VerifyScopeRow
+              scope={how.scope}
+              parts={how.parts ?? autoParts}
+              minutes={how.minutes}
+              onScope={(scope) => update(picked, { ...how, scope })}
+              onParts={(parts) => update(picked, { ...how, parts })}
+              onMinutes={(minutes) => update(picked, { ...how, minutes })}
             />
+            {how.scope === "parts" && (
+              <span className="text-xs leading-relaxed text-muted">
+                {how.parts === null ? (
+                  <>
+                    ברירת המחדל: כל הגיבוי נבדק פעם בחודשיים.{" "}
+                    {differ
+                      ? "מספר הגיבויים נקבע לכל משימה לפי תדירות הגיבוי המלא שלה (מופיע ליד כל משימה), והמספר כאן הוא של המשימה הראשונה. הקלדת מספר מחילה אותו על כל המשימות."
+                      : "מספר הגיבויים נקבע לפי תדירות הגיבוי המלא של המשימות."}
+                  </>
+                ) : (
+                  <>
+                    המספר הזה יחול על כל המשימות שנבחרו.{" "}
+                    <button type="button" className="text-accent hover:underline" onClick={() => update(picked, { ...how, parts: null })}>
+                      חזרה לברירת המחדל (פעם בחודשיים)
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
             <span className="text-xs leading-relaxed text-muted">
-              תקופה (חודשיים, חודש, שבוע) מחולקת לכל משימה לפי תדירות הגיבוי המלא שלה: כל גיבוי בודק חלק אחר מהקבצים, וכל הגיבוי
-              נבדק בתוך התקופה. בדיקה בכל גיבוי מלא הכי יסודית אבל מאריכה כל גיבוי בערך כמו העתקה מלאה. הגבלת זמן עוצרת את הבדיקה
-              אחרי 30 דקות וממשיכה מאותה נקודה בגיבוי הבא. את המספרים אפשר לשנות אחר כך בעריכת המשימה.
+              בדיקה בכל גיבוי מלא היא הכי יסודית, אבל מאריכה כל גיבוי בערך כמו העתקה מלאה. את ההגדרות אפשר לשנות אחר כך בעריכת
+              המשימה.
             </span>
           </div>
         )}
@@ -209,7 +223,7 @@ function useQuickFullChoice() {
       toast({
         tone: "ok",
         title: before.length === 1 ? "הגיבוי המלא המהיר הופעל" : `הגיבוי המלא המהיר הופעל ב-${before.length} משימות`,
-        message: `בדיקת התקינות: ${HOW.find((h) => h.value === choice.how)!.label}.`,
+        message: "בדיקת התקינות הופעלה. אפשר לשנות אותה בעריכת המשימה.",
         action: { label: "ביטול", onClick: () => api.saveTasks(before).then(() => undefined, () => undefined) },
       });
       return true;

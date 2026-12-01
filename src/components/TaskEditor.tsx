@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { useUnsaved } from "../lib/unsaved";
 import {
@@ -96,7 +96,7 @@ const KEEP_HINT: Record<KeepMode, string> = {
 };
 
 /** How long old backups are kept: by count, by days, or forever. */
-type VerifyScope = "all" | "parts" | "time";
+export type VerifyScope = "all" | "parts" | "time";
 
 /** `api.verifyEstimate` for a saved task (undefined while loading, null when not known yet). */
 function useVerifyEstimate(taskId: string) {
@@ -162,6 +162,72 @@ function VerifyTime({ task: t, scope, estimate }: { task: Task; scope: VerifySco
     <div className="flex items-start gap-2 ps-1 text-xs text-muted">
       <Clock size={14} className="mt-0.5 shrink-0" />
       <span>{text}</span>
+    </div>
+  );
+}
+
+/**
+ * How much of the backup each content check covers: all of it, a part per quick full backup, or what fits in some
+ * minutes. The task editor's row, also used by the quick-backup offer's dialog.
+ */
+export function VerifyScopeRow({
+  scope,
+  parts,
+  minutes,
+  onScope,
+  onParts,
+  onMinutes,
+  partsNote,
+}: {
+  scope: VerifyScope;
+  parts: number;
+  minutes: number;
+  onScope: (v: VerifyScope) => void;
+  onParts: (n: number) => void;
+  onMinutes: (n: number) => void;
+  /** Shown after the parts line (the dialog explains there what the number stands for). */
+  partsNote?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 ps-1 text-[13px]">
+      <Segmented<VerifyScope>
+        value={scope}
+        onChange={onScope}
+        options={[
+          { value: "all", label: "כל הגיבוי בכל פעם" },
+          { value: "parts", label: "חלק מהקבצים בכל פעם" },
+          { value: "time", label: "עד זמן מסוים בכל פעם" },
+        ]}
+      />
+      {scope === "time" && (
+        <span className="flex flex-wrap items-center gap-2">
+          עד
+          <NumberInput
+            className="w-20"
+            min={1}
+            max={1440}
+            value={minutes}
+            onChange={onMinutes}
+            aria-label="כמה דקות הבדיקה יכולה להימשך בכל גיבוי"
+          />
+          דקות בכל גיבוי, והגיבוי הבא ממשיך מאותה נקודה
+        </span>
+      )}
+      {scope === "parts" && (
+        <span className="flex flex-wrap items-center gap-2">
+          כל הגיבוי נבדק במהלך
+          <NumberInput
+            className="w-20"
+            min={2}
+            max={100}
+            value={parts}
+            onChange={onParts}
+            aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
+          />
+          גיבויים מלאים מהירים (בכל אחד בערך <bdi dir="ltr">{Math.round(100 / parts)}%</bdi> מהקבצים)
+          {partsNote}
+        </span>
+      )}
     </div>
   );
 }
@@ -262,45 +328,14 @@ function VerifyEditor({
         }
       />
       {on && (
-        <div className="flex flex-wrap items-center gap-2 ps-1 text-[13px]">
-          <Segmented<VerifyScope>
-            value={scope}
-            onChange={setScope}
-            options={[
-              { value: "all", label: "כל הגיבוי בכל פעם" },
-              { value: "parts", label: "חלק מהקבצים בכל פעם" },
-              { value: "time", label: "עד זמן מסוים בכל פעם" },
-            ]}
-          />
-          {scope === "time" && (
-            <span className="flex flex-wrap items-center gap-2">
-              עד
-              <NumberInput
-                className="w-20"
-                min={1}
-                max={1440}
-                value={t.verifyMinutes}
-                onChange={(n) => set("verifyMinutes", n)}
-                aria-label="כמה דקות הבדיקה יכולה להימשך בכל גיבוי"
-              />
-              דקות בכל גיבוי, והגיבוי הבא ממשיך מאותה נקודה
-            </span>
-          )}
-          {scope === "parts" && (
-            <span className="flex flex-wrap items-center gap-2">
-              כל הגיבוי נבדק במהלך
-              <NumberInput
-                className="w-20"
-                min={2}
-                max={100}
-                value={t.verifyParts}
-                onChange={(n) => set("verifyParts", n)}
-                aria-label="במהלך כמה גיבויים מלאים מהירים נבדק כל הגיבוי"
-              />
-              גיבויים מלאים מהירים (בכל אחד בערך <bdi dir="ltr">{Math.round(100 / t.verifyParts)}%</bdi> מהקבצים)
-            </span>
-          )}
-        </div>
+        <VerifyScopeRow
+          scope={scope}
+          parts={t.verifyParts}
+          minutes={t.verifyMinutes}
+          onScope={setScope}
+          onParts={(n) => set("verifyParts", n)}
+          onMinutes={(n) => set("verifyMinutes", n)}
+        />
       )}
       {on && <VerifyTime task={t} scope={scope} estimate={estimate} />}
     </div>
