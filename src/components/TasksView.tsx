@@ -46,6 +46,7 @@ import {
   describeSchedule,
   fmtBytes,
   fmtRelative,
+  fmtSeconds,
   fmtSmart,
   KIND_LABEL,
   MODE_LABEL,
@@ -1379,9 +1380,18 @@ function BackupSize({ last, onOpen }: { last: LastBackup; onOpen: () => void }) 
       }}
       onDoubleClick={(e) => e.stopPropagation()}
       className="w-fit rounded text-start hover:text-accent hover:underline"
-      title={`גודל הגיבוי האחרון שנשמר (${MODE_LABEL[last.mode]}) - ${fmtSmart(last.at)}\nלחיצה להצגת כל הגיבויים שבדיסק ואת הגודל של כל אחד`}
+      title={`הגיבוי האחרון שנשמר (${MODE_LABEL[last.mode]}) - ${fmtSmart(last.at)}${
+        last.seconds ? `\nהגיבוי לקח ${fmtSeconds(last.seconds)}` : ""
+      }\nלחיצה להצגת כל הגיבויים שבדיסק, הגודל של כל אחד ופרטים עליו`}
     >
-      גודל <bdi dir="ltr" className="whitespace-nowrap">{fmtBytes(last.bytes)}</bdi> ({MODE_LABEL[last.mode]})
+      <span className="block">
+        גודל <bdi dir="ltr" className="whitespace-nowrap">{fmtBytes(last.bytes)}</bdi> ({MODE_LABEL[last.mode]})
+      </span>
+      {!!last.seconds && (
+        <span className="block">
+          לקח <bdi className="whitespace-nowrap">{fmtSeconds(last.seconds)}</bdi>
+        </span>
+      )}
     </button>
   );
 }

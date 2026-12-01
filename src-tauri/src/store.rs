@@ -175,7 +175,8 @@ impl Store {
         let _ = fs::remove_file(Path::new(dir).join(crate::tasklist::OLD_COPY_FILE_NAME));
         Ok(())
     }
-    /// State from before `last_backup` existed: take it from the history (newest first).
+    /// State from before `last_backup` existed (or before it held the run's duration): take it from
+    /// the history (newest first).
     fn fill_last_backups(&mut self) {
         let mut changed = false;
         for t in &self.tasks {
@@ -183,6 +184,11 @@ impl Store {
             if st.last_backup.is_none() {
                 st.last_backup = self.history.iter().filter(|r| r.task_id == t.id).find_map(LastBackup::of);
                 changed |= st.last_backup.is_some();
+            } else if let Some(b) = st.last_backup.as_mut().filter(|b| b.seconds == 0) {
+                if let Some(r) = self.history.iter().find(|r| r.task_id == t.id && r.finished_at == b.at) {
+                    b.seconds = LastBackup::seconds_of(r);
+                    changed |= b.seconds > 0;
+                }
             }
         }
         if changed {

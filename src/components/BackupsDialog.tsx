@@ -1,15 +1,39 @@
-import { AlertTriangle, Folder, FolderOpen, FolderX, RefreshCw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { AlertTriangle, Folder, FolderOpen, FolderX, Info, RefreshCw, Trash2 } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../api";
-import { fmtBytes, fmtDateTime, fmtRelative, MODE_LABEL } from "../lib/format";
-import type { BackupFolder, SourceBackups, Task } from "../types";
+import { fmtBytes, fmtDateTime, fmtRelative, fmtSeconds, MODE_LABEL, modernFolderPath } from "../lib/format";
+import type { BackupFolder, RunRecord, SourceBackups, Task } from "../types";
 import { useFeedback } from "./feedback";
+import { RunDetails } from "./HistoryView";
 import { Badge, Button, EmptyState, IconButton, Modal, PathLink, PathText, Spinner } from "./ui";
 
 export default function BackupsDialog({ task, onClose }: { task: Task; onClose: () => void }) {
   const { toast, confirm } = useFeedback();
   const [list, setList] = useState<SourceBackups[] | null>(null);
   const [sizes, setSizes] = useState<Record<string, number | "loading">>({});
+  // The task's runs (newest first), to tell which run wrote each folder.
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [details, setDetails] = useState<{ run: RunRecord } | { folder: BackupFolder } | null>(null);
+
+  useEffect(() => {
+    api
+      .history()
+      .then((h) => setRuns(h.filter((r) => r.taskId === task.id)))
+      .catch(() => {});
+  }, [task.id]);
+
+  // The newest run that wrote each folder (a path of an older version's naming counts too).
+  const runOf = useMemo(() => {
+    const byPath = new Map<string, RunRecord>();
+    for (const r of runs) {
+      for (const s of r.sources) {
+        if (!s.targetFolder) continue;
+        const key = modernFolderPath(s.targetFolder).toLowerCase();
+        if (!byPath.has(key)) byPath.set(key, r);
+      }
+    }
+    return (b: BackupFolder) => byPath.get(modernFolderPath(b.path).toLowerCase());
+  }, [runs]);
 
   const load = useCallback(() => {
     setList(null);
@@ -123,6 +147,7 @@ export default function BackupsDialog({ task, onClose }: { task: Task; onClose: 
                   <ul className="flex flex-col gap-1.5">
                     {src.backups.map((b) => {
                       const size = sizes[b.path] ?? b.bytes ?? undefined;
+                      const run = runOf(b);
                       return (
                         <li key={b.path} className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-3 py-2">
                           <div className="min-w-0 flex-1">
@@ -138,6 +163,12 @@ export default function BackupsDialog({ task, onClose }: { task: Task; onClose: 
                             </div>
                             <div className="mt-0.5 text-xs text-muted">
                               נוצר {fmtDateTime(b.createdAt)} ({fmtRelative(b.createdAt)})
+                              {run && (
+                                <>
+                                  {" "}
+                                  - נמשך <bdi>{fmtSeconds((new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()) / 1000)}</bdi>
+                                </>
+                              )}
                             </div>
                             <div className="mt-0.5 flex min-w-0 text-xs text-muted">
                               <PathLink path={b.path} onOpen={openPath} />
@@ -154,6 +185,14 @@ export default function BackupsDialog({ task, onClose }: { task: Task; onClose: 
                               </button>
                             )}
                           </div>
+                          <Button
+                            size="sm"
+                            icon={<Info size={14} />}
+                            title={run ? "פרטי הריצה שיצרה את הגיבוי הזה" : "פרטי הגיבוי (אין רשומת ריצה)"}
+                            onClick={() => setDetails(run ? { run } : { folder: b })}
+                          >
+                            פרטים
+                          </Button>
                           <IconButton label="פתיחה בסייר הקבצים" onClick={() => openPath(b.path)}>
                             <FolderOpen size={16} />
                           </IconButton>
@@ -170,6 +209,67 @@ export default function BackupsDialog({ task, onClose }: { task: Task; onClose: 
           })}
         </div>
       )}
+      {details && "run" in details && <RunDetails run={details.run} onClose={() => setDetails(null)} />}
+      {details && "folder" in details && (
+        <FolderDetails
+          folder={details.folder}
+          size={sizes[details.folder.path] ?? details.folder.bytes ?? undefined}
+          onOpen={openPath}
+          onClose={() => setDetails(null)}
+        />
+      )}
+    </Modal>
+  );
+}
+
+/** A backup no run record is left for (history cleared or trimmed, made by Cobian or an older version): what the folder itself says. */
+function FolderDetails({
+  folder: b,
+  size,
+  onOpen,
+  onClose,
+}: {
+  folder: BackupFolder;
+  size: number | "loading" | undefined;
+  onOpen: (path: string) => void;
+  onClose: () => void;
+}) {
+  const rows: [string, ReactNode][] = [
+    ["שם התיקייה", <bdi key="n" className="selectable">{b.name}</bdi>],
+    ["סוג", MODE_LABEL[b.kind]],
+    ["נוצר", `${fmtDateTime(b.createdAt)} (${fmtRelative(b.createdAt)})`],
+    ["גודל", typeof size === "number" ? <bdi dir="ltr">{size === 0 ? "ריק" : fmtBytes(size)}</bdi> : "לא חושב"],
+    ["מצב", b.partial ? "לא הושלם (גיבוי שנעצר או נכשל באמצע)" : "הושלם"],
+    ["מיקום", <PathLink key="p" path={b.path} onOpen={onOpen} />],
+  ];
+  return (
+    <Modal
+      size="md"
+      title="פרטי הגיבוי"
+      onClose={onClose}
+      footer={
+        <>
+          <Button icon={<FolderOpen size={15} />} onClick={() => onOpen(b.path)} className="me-auto">
+            פתיחה בסייר הקבצים
+          </Button>
+          <Button variant="primary" onClick={onClose}>
+            סגירה
+          </Button>
+        </>
+      }
+    >
+      <dl className="flex flex-col gap-2 text-[13px]">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex gap-3">
+            <dt className="w-24 shrink-0 text-muted">{k}</dt>
+            <dd className="min-w-0 flex-1">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-4 rounded-lg border border-dashed border-line px-3 py-2 text-[13px] text-muted">
+        אין עוד רשומת ריצה לגיבוי הזה, ולכן אין לו שגיאות או יומן להציג. זה קורה כשהיומן נוקה או נחתך (נשמרות 2,000 הריצות האחרונות), או כשהגיבוי נוצר
+        בגרסה אחרת או בתוכנה אחרת.
+      </p>
     </Modal>
   );
 }
