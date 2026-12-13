@@ -3,7 +3,7 @@
 use crate::core::Core;
 use crate::model::RunStatus;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -18,9 +18,6 @@ pub struct TrayItems {
     badged: AtomicU8,
     /// The frames of the "backing up" badge (a turning arc), drawn once.
     running_frames: Vec<Image<'static>>,
-    /// Held while the icon is replaced, so an animation frame never lands after `refresh`
-    /// took the "backing up" badge away.
-    icon_lock: Mutex<()>,
 }
 
 /// The dot on the tray icon. A backup in progress wins (the tooltip still lists errors and
@@ -178,12 +175,35 @@ fn animate(app: AppHandle) {
         let (Some(items), Some(tray)) = (app.try_state::<TrayItems>(), app.tray_by_id(TRAY_ID)) else {
             continue;
         };
-        let _icon = items.icon_lock.lock().unwrap();
         if Badge::from_u8(items.badged.load(Ordering::Relaxed)) != Badge::Running {
             continue;
         }
         frame = (frame + 1) % RUNNING_FRAMES;
         let _ = tray.set_icon(Some(items.running_frames[frame].clone()));
+        // `refresh` may have taken the badge away while the frame was on its way to the main
+        // thread (`set_icon` waits for it); put the right icon back until the badge holds still.
+        // No lock for this: `refresh` runs on the main thread too (sync commands), so a lock held
+        // across `set_icon` here would deadlock with it.
+        loop {
+            let now = Badge::from_u8(items.badged.load(Ordering::Relaxed));
+            if now == Badge::Running {
+                break;
+            }
+            let Some(base) = app.default_window_icon() else { break };
+            let _ = tray.set_icon(Some(icon_for(&items, base, now)));
+            if Badge::from_u8(items.badged.load(Ordering::Relaxed)) == now {
+                break;
+            }
+        }
+    }
+}
+
+/// The tray icon for `badge`.
+fn icon_for(items: &TrayItems, base: &Image<'_>, badge: Badge) -> Image<'static> {
+    match badge {
+        Badge::None => base.clone().to_owned(),
+        Badge::Running => items.running_frames[0].clone(),
+        _ => badge_icon(base, badge),
     }
 }
 
@@ -209,7 +229,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         pause,
         badged: AtomicU8::new(0),
         running_frames: (0..RUNNING_FRAMES).map(|f| running_icon(&base, f)).collect(),
-        icon_lock: Mutex::new(()),
     });
 
     TrayIconBuilder::with_id(TRAY_ID)
@@ -304,15 +323,10 @@ pub fn refresh(app: &AppHandle) {
     } else {
         Badge::None
     };
-    let _icon = items.icon_lock.lock().unwrap();
     let was = Badge::from_u8(items.badged.swap(badge as u8, Ordering::Relaxed));
     if was != badge {
         if let Some(base) = app.default_window_icon() {
-            let _ = tray.set_icon(Some(match badge {
-                Badge::None => base.clone(),
-                Badge::Running => items.running_frames[0].clone(),
-                _ => badge_icon(base, badge),
-            }));
+            let _ = tray.set_icon(Some(icon_for(&items, base, badge)));
         }
     }
     let _ = tray.set_tooltip(Some(tip));
